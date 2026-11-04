@@ -128,6 +128,8 @@ def test_old_saved_layout_exposes_new_charts_without_losing_preferences(client, 
     assert result["revision"] == 3
     assert result["config"]["order"][:2] == ["growth", "allocation_comparison"]
     assert result["config"]["order"] == ["growth", "allocation_comparison", "assets", "allocation"]
+    assert result["config"]["tablet_order"] == result["config"]["order"]
+    assert result["config"]["mobile_order"] == result["config"]["order"]
     assert result["config"]["hidden"] == []
     assert result["config"]["titles"] == {"growth": "My saved title"}
     saved = client.put(

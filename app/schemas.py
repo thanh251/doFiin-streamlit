@@ -95,6 +95,20 @@ class ConfigurationInput(InputModel):
         return self
 
 
+class PortfolioTransaction(InputModel):
+    date: date
+    instrument_id: UUID
+    side: Literal["BUY", "SELL"]
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
+    price: Decimal = Field(gt=0, max_digits=14, decimal_places=4)
+    fee: Decimal = Field(default=Decimal("0"), ge=0, max_digits=14, decimal_places=2)
+
+
+class TransactionConfiguration(InputModel):
+    expected_version: int = Field(ge=1)
+    transactions: list[PortfolioTransaction]
+
+
 class PortfolioCreate(ConfigurationInput):
     name: NonEmptyName
     description: str | None = Field(default=None, max_length=2000)
@@ -148,6 +162,7 @@ class VersionOutput(BaseModel):
     purchase_date: date | None
     initial_capital: Decimal
     allocations: list[AllocationOutput]
+    transactions: list[PortfolioTransaction] = Field(default_factory=list)
 
 
 class VersionSummary(BaseModel):

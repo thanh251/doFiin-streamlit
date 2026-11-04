@@ -320,6 +320,12 @@ select {
 .widgets-grid {
   gap: var(--widget-gap);
 }
+.transaction-editor { display: grid; gap: 16px; }
+.transaction-editor-row { display: grid; grid-template-columns: minmax(130px, 1.2fr) minmax(90px, 1fr) minmax(90px, 1fr) repeat(3, minmax(90px, 1fr)) auto; gap: 10px; align-items: end; padding: 12px; border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+.transaction-editor-row label { min-width: 0; }
+.transaction-editor-row input { width: 100%; }
+.transaction-preview { display: grid; gap: 6px; padding: 14px; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface); }
+@media (max-width: 900px) { .transaction-editor-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .widget {
   padding: 25px 24px;
   border-radius: var(--radius-card);

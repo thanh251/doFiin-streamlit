@@ -35,10 +35,14 @@ def performance(growth, daily_returns, annual_risk_free=0.02):
 
 
 def profile_growth_series(
-    prices, weights, benchmark_weights, requested_start, portfolio_start, benchmark_start
+    prices, weights, benchmark_weights, requested_start, portfolio_start, benchmark_start,
+    transactions=None, initial_capital=10000, benchmark_transactions=None,
+    benchmark_capital=10000,
 ):
     """Plot each profile from its own purchase date on one calendar axis."""
     prices = prices.sort_index().dropna()
+    purchase_start = portfolio_start or requested_start
+    benchmark_purchase_start = benchmark_start or requested_start
     portfolio_start = max(requested_start, portfolio_start or requested_start)
     benchmark_start = max(requested_start, benchmark_start or requested_start)
 
@@ -51,8 +55,17 @@ def profile_growth_series(
             0.0, 1.0 - allocated
         )
 
-    portfolio = normalized_profile(weights, portfolio_start)
-    benchmark = normalized_profile(benchmark_weights, benchmark_start)
+    portfolio = (transaction_values(prices, weights, purchase_start, transactions, initial_capital)
+                 if transactions else normalized_profile(weights, portfolio_start))
+    if transactions:
+        portfolio = portfolio.loc[portfolio.index >= pd.Timestamp(portfolio_start)]
+        portfolio = portfolio / portfolio.iloc[0]
+    benchmark = (transaction_values(prices, benchmark_weights, benchmark_purchase_start,
+                                    benchmark_transactions, benchmark_capital)
+                 if benchmark_transactions else normalized_profile(benchmark_weights, benchmark_start))
+    if benchmark_transactions:
+        benchmark = benchmark.loc[benchmark.index >= pd.Timestamp(benchmark_start)]
+        benchmark = benchmark / benchmark.iloc[0]
     dates = portfolio.index.union(benchmark.index)
     return [
         {
@@ -68,8 +81,64 @@ def profile_growth_series(
     ]
 
 
+def transaction_values(prices, weights, start, transactions, initial_capital):
+    """Daily value and holdings for a paper portfolio; trades execute at entered fill prices."""
+    shown = prices.sort_index().dropna().loc[lambda frame: frame.index >= pd.Timestamp(start)]
+    if shown.empty:
+        raise ValueError("No prices available on or after the portfolio purchase date.")
+    capital = float(initial_capital)
+    shares = {symbol: capital * weight / float(shown[symbol].iloc[0]) for symbol, weight in weights.items()}
+    cash = capital * (1 - sum(weights.values()))
+    flows = {symbol: 0.0 for symbol in weights}
+    asset_values = []
+    asset_flows = []
+    ordered = sorted(enumerate(transactions), key=lambda item: (item[1]["date"], item[0]))
+    if any(item["date"] < shown.index[0].date().isoformat() for _, item in ordered):
+        raise ValueError("A trade predates the first available portfolio price.")
+    values = []
+    cursor = 0
+    for day, row in shown.iterrows():
+        while cursor < len(ordered) and ordered[cursor][1]["date"] <= day.date().isoformat():
+            trade = ordered[cursor][1]
+            symbol = trade["symbol"]
+            if symbol not in row.index:
+                raise ValueError(f"No price history for traded asset {symbol}.")
+            quantity, price, fee = map(float, (trade["quantity"], trade["price"], trade["fee"]))
+            if trade["side"] == "BUY":
+                cost = quantity * price + fee
+                if cost > cash + 0.01:
+                    raise ValueError(f"Insufficient USD cash for {symbol} purchase on {trade['date']}.")
+                cash -= cost
+                flows[symbol] = flows.get(symbol, 0) - cost
+                shares[symbol] = shares.get(symbol, 0) + quantity
+            else:
+                if quantity > shares.get(symbol, 0) + 1e-6:
+                    raise ValueError(f"Insufficient {symbol} shares for sale on {trade['date']}.")
+                shares[symbol] -= quantity
+                cash += quantity * price - fee
+                flows[symbol] = flows.get(symbol, 0) + quantity * price - fee
+            if cash < -0.01:
+                raise ValueError("Trade fees exceed available USD cash.")
+            cursor += 1
+        current_assets = {symbol: quantity * float(row[symbol]) for symbol, quantity in shares.items()}
+        asset_values.append(current_assets)
+        asset_flows.append(flows.copy())
+        values.append(cash + sum(current_assets.values()))
+    if cursor < len(ordered):
+        raise ValueError("A trade is later than the available price history.")
+    result = pd.Series(values, index=shown.index)
+    normalized = result / capital
+    normalized.attrs["cash"] = cash
+    normalized.attrs["shares"] = shares
+    normalized.attrs["asset_values"] = pd.DataFrame(asset_values, index=shown.index).fillna(0)
+    normalized.attrs["asset_flows"] = pd.DataFrame(asset_flows, index=shown.index).fillna(0)
+    return normalized
+
+
 def build_analysis(
-    prices, weights, benchmark, start_date, risk_free=0.02, short_window=20, long_window=50
+    prices, weights, benchmark, start_date, risk_free=0.02, short_window=20, long_window=50,
+    transactions=None, purchase_date=None, initial_capital=10000,
+    benchmark_transactions=None, benchmark_purchase_date=None, benchmark_capital=10000,
 ):
     symbols = list(weights)
     prices = prices.sort_index().dropna()
@@ -82,6 +151,15 @@ def build_analysis(
     if len(shown) < 5:
         raise ValueError("Cần ít nhất 5 phiên giá chung trong khoảng thời gian đã chọn.")
     full_growth = (prices[symbols] / shown[symbols].iloc[0]).dot(w) + cash_weight
+    if transactions:
+        traded_growth = transaction_values(prices, weights, purchase_date or start_date,
+                                           transactions, initial_capital)
+        full_growth = traded_growth.reindex(prices.index).ffill()
+        final_value = float(traded_growth.iloc[-1]) * initial_capital
+        current_weights = {symbol: quantity * float(prices[symbol].iloc[-1]) / final_value
+                           for symbol, quantity in traded_growth.attrs["shares"].items()}
+    else:
+        current_weights = weights
     short = full_growth.rolling(short_window).mean()
     long = full_growth.rolling(long_window).mean()
     states = pd.Series(
@@ -95,13 +173,19 @@ def build_analysis(
     if len(shown) < 5:
         raise ValueError("Cần ít nhất 5 phiên giá chung trong khoảng thời gian đã chọn.")
     normalized = shown[symbols] / shown[symbols].iloc[0]
-    growth = normalized.dot(w) + cash_weight
+    growth = (full_growth.loc[shown.index] / full_growth.loc[shown.index[0]]
+              if transactions else normalized.dot(w) + cash_weight)
     benchmark_weights = {benchmark: 1.0} if isinstance(benchmark, str) else benchmark
     benchmark_symbols = list(benchmark_weights)
     benchmark_allocated = sum(benchmark_weights.values())
     benchmark_growth = (shown[benchmark_symbols] / shown[benchmark_symbols].iloc[0]).dot(
         np.asarray([benchmark_weights[symbol] for symbol in benchmark_symbols], dtype=float)
     ) + max(0.0, 1.0 - benchmark_allocated)
+    if benchmark_transactions:
+        benchmark_traded = transaction_values(prices, benchmark_weights,
+                                              benchmark_purchase_date or start_date,
+                                              benchmark_transactions, benchmark_capital)
+        benchmark_growth = benchmark_traded.loc[shown.index] / benchmark_traded.loc[shown.index[0]]
     daily = growth.pct_change().iloc[1:]
     benchmark_returns = benchmark_growth.pct_change().iloc[1:]
     asset_returns = shown[symbols].pct_change().iloc[1:]
@@ -166,12 +250,18 @@ def build_analysis(
         factors.append(
             {
                 "symbol": symbol,
-                "weight": weights[symbol],
+                "weight": current_weights.get(symbol, 0),
                 "beta": finite(asset_returns[symbol].cov(benchmark_returns) / variance)
                 if variance > 1e-15
                 else None,
                 "momentum": momentum,
                 "period_return": finite(normalized[symbol].iloc[-1] - 1),
+                "contribution": finite((
+                    traded_growth.attrs["asset_values"].loc[shown.index[-1], symbol]
+                    - traded_growth.attrs["asset_values"].loc[shown.index[0], symbol]
+                    + traded_growth.attrs["asset_flows"].loc[shown.index[-1], symbol]
+                    - traded_growth.attrs["asset_flows"].loc[shown.index[0], symbol]
+                ) / (float(traded_growth.loc[shown.index[0]]) * initial_capital)) if transactions else None,
                 "volatility": finite(asset_returns[symbol].std() * np.sqrt(TRADING_DAYS)),
             }
         )

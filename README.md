@@ -2,13 +2,31 @@
 
 Web React/TypeScript + backend FastAPI/PostgreSQL cho bài tập quản lý và phân tích danh mục đầu tư. Giao diện tiếng Việt, responsive desktop/tablet/mobile, theo phong cách Figma doFiin.
 
-## Chạy ngay trên máy hiện tại
+## Chạy local
 
-1. Mở thư mục dự án.
-2. Bấm **START_DEMO.cmd** và giữ terminal mở.
-3. Vào **http://localhost:8000/**, chọn **Trải nghiệm bản demo** hoặc đăng ký tài khoản riêng.
+Cần Python 3.12+, Node.js 22+ và PostgreSQL. Chạy các lệnh sau tại thư mục gốc của dự án (macOS/Linux; trên Windows xem [hướng dẫn riêng](docs/LOCAL_WINDOWS.md)):
 
-Máy Windows hiện tại đã được cài thư viện, build web và PostgreSQL portable riêng của dự án. Không cần Docker. API docs tại **http://localhost:8000/docs**. Ctrl+C dừng API; STOP_DATABASE.cmd dừng PostgreSQL local.
+1. Tạo `.env` từ `.env.example` nếu chưa có. Đổi `JWT_SECRET` thành chuỗi ngẫu nhiên dài ít nhất 32 ký tự. Đặt `DATABASE_URL` trỏ tới PostgreSQL local. Muốn dùng Alpaca và Google, điền các biến tương ứng trong `.env`; giữ file này ngoài Git.
+2. Khởi động PostgreSQL của bạn, hoặc chạy `docker compose up -d db` để dùng database mẫu ở `127.0.0.1:5432` khớp với `.env.example`.
+3. Cài và chạy backend:
+
+   ```bash
+   python3 -m venv .venv
+   .venv/bin/pip install -e '.[dev]'
+   .venv/bin/alembic upgrade head
+   .venv/bin/python -m app.seed
+   .venv/bin/uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+   ```
+
+4. Mở terminal thứ hai để chạy frontend:
+
+   ```bash
+   cd web
+   npm ci
+   npm run dev
+   ```
+
+Mở **http://127.0.0.1:5173/** để dùng app; API docs ở **http://127.0.0.1:8000/docs**. Khi cập nhật code có migration mới, chạy lại `.venv/bin/alembic upgrade head` trước khi khởi động backend. Dùng Ctrl+C để dừng hai server; nếu dùng Docker cho database, chạy `docker compose stop db`.
 
 ## Những gì có trong demo
 

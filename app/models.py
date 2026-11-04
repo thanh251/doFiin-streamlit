@@ -3,6 +3,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -118,6 +119,7 @@ class PortfolioVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer)
     purchase_date: Mapped[date | None] = mapped_column(Date)
     initial_capital: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("10000.00"))
+    transactions: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

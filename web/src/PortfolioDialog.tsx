@@ -3,7 +3,8 @@ import { useDialogFocus } from './useDialogFocus';
 import { Check, Clock3, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
 import { api, dateLabel, post } from './api';
 import AssetPicker from './AssetPicker';
-import type { Instrument, Portfolio, Version } from './types';
+import StudioSelect from './StudioSelect';
+import type { Instrument, Portfolio, PortfolioTransaction, Version } from './types';
 import { getLocale } from './i18n';
 
 const parseWeight = (value: string) => Number(value.replace(',', '.'));
@@ -270,6 +271,71 @@ export function PortfolioDialog({
       </form>
     </Modal>
   );
+}
+
+export function TransactionsDialog({ portfolio, onSaved, onClose }: {
+  portfolio: Portfolio;
+  onSaved: (portfolio: Portfolio) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [rows, setRows] = useState<PortfolioTransaction[]>(portfolio.latest_version.transactions || []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const assets = portfolio.latest_version.allocations;
+  const [preview, setPreview] = useState<{ cash: number | null; shares: Record<string, number>; portfolio_value: number | null; as_of: string } | null>(null);
+  const update = (index: number, patch: Partial<PortfolioTransaction>) => {
+    setPreview(null);
+    setRows((current) => current.map((row, i) => i === index ? { ...row, ...patch } : row));
+  };
+  async function showPreview() {
+    setBusy(true);
+    setError('');
+    try {
+      setPreview(await post('/portfolios/' + portfolio.id + '/transactions/preview',
+        { expected_version: portfolio.current_version, transactions: rows }));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to preview transactions.'); }
+    finally { setBusy(false); }
+  }
+  async function save() {
+    setError('');
+    if (rows.some((row) => !row.instrument_id || !row.date || row.date < (portfolio.latest_version.purchase_date || '') ||
+        row.date > localDate(new Date()) || !/^\d+(?:\.\d{1,6})?$/.test(row.quantity) || Number(row.quantity) <= 0 ||
+        !/^\d+(?:\.\d{1,4})?$/.test(row.price) || Number(row.price) <= 0 ||
+        !/^\d+(?:\.\d{1,2})?$/.test(row.fee) || Number(row.fee) < 0)) {
+      setError('Check dates, assets, quantity, fill price and fees. Dates must follow the portfolio purchase date.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await api<Portfolio>('/portfolios/' + portfolio.id + '/transactions', {
+        method: 'PUT',
+        body: JSON.stringify({ expected_version: portfolio.current_version, transactions: rows }),
+      });
+      await onSaved(result);
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to save transactions.');
+    } finally { setBusy(false); }
+  }
+  return <Modal title="Portfolio transactions" subtitle="Paper trades use your entered fill prices. Trades on non-trading days execute at the next available close." onClose={onClose}>
+    <div className="transaction-editor">
+      {rows.map((row, index) => <div className="transaction-editor-row" key={index}>
+        <label>Date<input type="date" min={portfolio.latest_version.purchase_date || '2018-01-01'} max={localDate(new Date())} value={row.date} onChange={(event) => update(index, { date: event.target.value })} /></label>
+        <label>Asset<StudioSelect label={'Transaction asset ' + (index + 1)} value={row.instrument_id} options={assets.map((asset) => ({ value: asset.instrument_id, label: asset.symbol }))} onChange={(value) => update(index, { instrument_id: value })} /></label>
+        <label>Action<StudioSelect label={'Transaction action ' + (index + 1)} value={row.side} options={[{ value: 'BUY', label: 'Buy' }, { value: 'SELL', label: 'Sell' }]} onChange={(value) => update(index, { side: value as 'BUY' | 'SELL' })} /></label>
+        <label>Quantity<input type="number" min="0.000001" step="0.000001" value={row.quantity} onChange={(event) => update(index, { quantity: event.target.value })} /></label>
+        <label>Fill price (USD)<input type="number" min="0.0001" step="0.0001" value={row.price} onChange={(event) => update(index, { price: event.target.value })} /></label>
+        <label>Fee (USD)<input type="number" min="0" step="0.01" value={row.fee} onChange={(event) => update(index, { fee: event.target.value })} /></label>
+        <button type="button" className="icon-button" aria-label={'Remove transaction ' + (index + 1)} onClick={() => { setRows(rows.filter((_, i) => i !== index)); setPreview(null); }}><Trash2 size={16} /></button>
+      </div>)}
+      <button type="button" className="button outline" onClick={() => { setRows([...rows, { date: localDate(new Date()), instrument_id: assets[0]?.instrument_id || '', side: 'BUY', quantity: '1', price: '1', fee: '0' }]); setPreview(null); }}><Plus size={16} /> Add transaction</button>
+      <p className="small-note">Trades are applied in date order. For trades on the same date, the row order is used. Available cash and shares are checked before saving.</p>
+      <button type="button" className="button outline" disabled={busy} onClick={() => void showPreview()}>Preview holdings</button>
+      {preview && <div className="transaction-preview"><strong>At {dateLabel(preview.as_of)}</strong>{preview.portfolio_value == null ? <span>No additional trades. Initial holdings remain unchanged.</span> : <><span>Portfolio value: {usd(preview.portfolio_value)}</span><span>USD cash: {usd(preview.cash!)}</span>{Object.entries(preview.shares).map(([symbol, quantity]) => <span key={symbol}>{symbol}: {quantity.toFixed(6)} shares</span>)}</>}</div>}
+      {error && <p className="inline-error" role="alert">{error}</p>}
+      <div className="modal-actions"><button className="button outline" onClick={onClose}>Cancel</button><button className="button" disabled={busy} onClick={() => void save()}>{busy ? 'Validating…' : 'Save transactions'}</button></div>
+    </div>
+  </Modal>;
 }
 export function HistoryDialog({
   portfolio,

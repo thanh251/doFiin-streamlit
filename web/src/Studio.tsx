@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandHome } from './Auth';
-import { PortfolioDialog, RenameDialog } from './PortfolioDialog';
+import { PortfolioDialog, RenameDialog, TransactionsDialog } from './PortfolioDialog';
 import StudioModeSwitch from './StudioModeSwitch';
 import StudioBackgroundPicker from './StudioBackgroundPicker';
 import StudioSelect from './StudioSelect';
@@ -134,6 +134,7 @@ export default function Studio({
   const [deviceViewport, setDeviceViewport] = useState<Viewport>(currentDeviceViewport);
   const [viewport, setViewport] = useState<Viewport>('desktop');
   const previewViewport = deviceViewport === 'desktop' ? viewport : deviceViewport;
+  const orderField = previewViewport === 'desktop' ? 'order' : previewViewport === 'tablet' ? 'tablet_order' : 'mobile_order';
   const [addingMenu, setAddingMenu] = useState(false);
   const [addingSections, setAddingSections] = useState(false);
   const [navigationExpanded, setNavigationExpanded] = useState(true);
@@ -147,7 +148,7 @@ export default function Studio({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
-  const [portfolioEditor, setPortfolioEditor] = useState<'create' | 'edit' | 'rename' | null>(null);
+  const [portfolioEditor, setPortfolioEditor] = useState<'create' | 'edit' | 'rename' | 'transactions' | null>(null);
   const [previewAnalysis, setPreviewAnalysis] = useState<Analysis['result'] | null>(null);
   const [previewBacktest, setPreviewBacktest] = useState<Backtest['result'] | null>(null);
   const [previewPending, setPreviewPending] = useState(false);
@@ -226,7 +227,7 @@ export default function Studio({
       }
     }
     rowPositions.current.clear();
-  }, [settings.menu, config.order]);
+  }, [settings.menu, config.order, config.tablet_order, config.mobile_order]);
   useEffect(() => {
     if (!sectionFocusRequest) return;
     const stage = studioRef.current?.querySelector<HTMLElement>('.studio-preview-stage');
@@ -370,8 +371,9 @@ export default function Studio({
   const changed = layoutChanged || preferencesChanged || analysisChanged || backtestChanged;
   const currentContent = settings.content[page]?.[getLocale()];
   const content = currentContent || defaultContent;
-  const visibleSectionOrder = config.order.filter((key) => !config.hidden.includes(key));
+  const visibleSectionOrder = config[orderField].filter((key) => !config.hidden.includes(key));
   const isWidget = visibleSectionOrder.includes(selected);
+  const hasOwnFunction = isWidget && ['allocation_comparison', 'rolling_beta', 'aggregate_signal', 'backtest_trades'].includes(selected);
   const isChartWidget = ['growth', 'drawdown', 'volatility', 'moving_average', 'backtest_growth', 'beta', 'momentum'].includes(selected);
   const hasChartStyle = ['growth', 'drawdown', 'volatility', 'backtest_growth'].includes(selected);
   const hasChartLegend = ['growth', 'volatility', 'moving_average', 'backtest_growth'].includes(selected);
@@ -504,7 +506,7 @@ export default function Studio({
     if (next) {
       captureRowPositions();
       if (pointer.kind === 'menu') setSettings({ ...settings, menu: next as Page[] });
-      else setConfig({ ...config, order: [...next, ...config.order.filter((key) => config.hidden.includes(key))] });
+      else setConfig({ ...config, [orderField]: [...next, ...config[orderField].filter((key) => config.hidden.includes(key))] });
       setSaved(false);
     }
     finishDrag();
@@ -522,7 +524,7 @@ export default function Studio({
     if (target < 0 || target >= order.length) return;
     captureRowPositions();
     [order[index], order[target]] = [order[target], order[index]];
-    setConfig({ ...config, order: [...order, ...config.order.filter((item) => config.hidden.includes(item))] });
+    setConfig({ ...config, [orderField]: [...order, ...config[orderField].filter((item) => config.hidden.includes(item))] });
     setSaved(false);
   }
   function removeSection(key: string) {
@@ -534,7 +536,9 @@ export default function Studio({
   function addSection(key: string) {
     setConfig({
       ...config,
-      order: [...config.order.filter((item) => item !== key), key],
+      order: config.order.includes(key) ? config.order : [...config.order, key],
+      tablet_order: config.tablet_order.includes(key) ? config.tablet_order : [...config.tablet_order, key],
+      mobile_order: config.mobile_order.includes(key) ? config.mobile_order : [...config.mobile_order, key],
       hidden: config.hidden.filter((item) => item !== key),
     });
     setAddingSections(false);
@@ -837,7 +841,7 @@ export default function Studio({
             {addingSections && (
               <div id="studio-section-picker" className="studio-section-picker">
                 {config.hidden.length ? (
-                  config.order.filter((key) => config.hidden.includes(key)).map((key) => (
+                  config[orderField].filter((key) => config.hidden.includes(key)).map((key) => (
                     <button key={key} onClick={() => addSection(key)}>
                       <Plus size={13} /> {config.titles[key] || TITLES[key]}
                     </button>
@@ -924,6 +928,7 @@ export default function Studio({
                 liveSamples={!previewAnalysis && !analysisChanged ? liveSamples : []}
                 portfolioVersion={portfolio?.latest_version}
                 layout={config}
+                viewport={previewViewport}
                 backtest={previewBacktest ? { id: 'preview', parameters: { analysis_run_id: analysis.id }, result: previewBacktest } : backtest}
                 btBusy={false}
                 btForm={draftBacktest}
@@ -1275,7 +1280,7 @@ export default function Studio({
             )}
             {inspectorTab === 'function' && (
               <div className="studio-settings-section studio-function">
-                <h4>Data &amp; rules</h4>
+                {!hasOwnFunction && <h4>Data &amp; rules</h4>}
                 {isMenu ? (
                   <>
                     <p>{inspectorTitle} opens its analysis page. Select a section on that page to edit its functions.</p>
@@ -1287,6 +1292,7 @@ export default function Studio({
                   <p>Theme appearance is configured in the Design tab.</p>
                 ) : isWidget ? (
                   <>
+                    {!hasOwnFunction && <>
                     <p>This section inherits the active portfolio and analysis period. Section rules below override only its own calculation.</p>
                     <dl>
                       <dt>Parent</dt>
@@ -1314,6 +1320,7 @@ export default function Studio({
                         <dd>{draftBacktest.strategy === 'REGIME_SWITCHING' ? 'Chuyển trạng thái thị trường' : draftBacktest.strategy === 'BUY_AND_HOLD' ? 'Buy and hold' : `MA${draftAnalysisRules.shortWindow} / MA${draftAnalysisRules.longWindow} crossover`}</dd>
                       </>}
                     </dl>
+                    </>}
                     {selected === 'growth' && <div className="studio-field">
                       <span>Benchmark</span>
                       <StudioSelect
@@ -1337,9 +1344,9 @@ export default function Studio({
                     {selected === 'backtest_trades' && <div className="studio-function-rules"><h4>Trade scenario</h4><div className="studio-field"><span>Strategy</span><StudioSelect label="Trade scenario strategy" value={tradeRules?.strategy ?? 'MA_CROSSOVER'} options={[{ value: 'MA_CROSSOVER', label: 'MA crossover' }, { value: 'BUY_AND_HOLD', label: 'Buy and hold' }]} onChange={(strategy) => setSettings({ ...settings, sectionFunctions: { ...settings.sectionFunctions, backtest_trades: { strategy: strategy as 'MA_CROSSOVER' | 'BUY_AND_HOLD', feeBps: tradeRules?.feeBps ?? draftBacktest.fee_bps, slippageBps: tradeRules?.slippageBps ?? draftBacktest.slippage_bps, rebalanceFrequency: tradeRules?.rebalanceFrequency ?? draftBacktest.rebalance_frequency as 'MONTHLY' | 'NONE' } } })} /></div><label>Fees (bps)<input type="number" min={0} max={100} value={tradeRules?.feeBps ?? draftBacktest.fee_bps} onChange={(event) => setSettings({ ...settings, sectionFunctions: { ...settings.sectionFunctions, backtest_trades: { strategy: tradeRules?.strategy ?? 'MA_CROSSOVER', feeBps: Number(event.target.value), slippageBps: tradeRules?.slippageBps ?? draftBacktest.slippage_bps, rebalanceFrequency: tradeRules?.rebalanceFrequency ?? draftBacktest.rebalance_frequency as 'MONTHLY' | 'NONE' } } })} /></label><label>Slippage (bps)<input type="number" min={0} max={100} value={tradeRules?.slippageBps ?? draftBacktest.slippage_bps} onChange={(event) => setSettings({ ...settings, sectionFunctions: { ...settings.sectionFunctions, backtest_trades: { strategy: tradeRules?.strategy ?? 'MA_CROSSOVER', feeBps: tradeRules?.feeBps ?? draftBacktest.fee_bps, slippageBps: Number(event.target.value), rebalanceFrequency: tradeRules?.rebalanceFrequency ?? draftBacktest.rebalance_frequency as 'MONTHLY' | 'NONE' } } })} /></label><div className="studio-field"><span>Rebalance</span><StudioSelect label="Trade scenario rebalance" value={tradeRules?.rebalanceFrequency ?? draftBacktest.rebalance_frequency} options={[{ value: 'MONTHLY', label: 'Monthly' }, { value: 'NONE', label: 'None' }]} onChange={(rebalanceFrequency) => setSettings({ ...settings, sectionFunctions: { ...settings.sectionFunctions, backtest_trades: { strategy: tradeRules?.strategy ?? 'MA_CROSSOVER', feeBps: tradeRules?.feeBps ?? draftBacktest.fee_bps, slippageBps: tradeRules?.slippageBps ?? draftBacktest.slippage_bps, rebalanceFrequency: rebalanceFrequency as 'MONTHLY' | 'NONE' } } })} /></div><p>This recalculates only the trades section.</p></div>}
                     {sectionRulesError && <p className="inline-error" role="alert">{sectionRulesError}</p>}
                     {(['allocation_comparison', 'rolling_beta', 'aggregate_signal', 'backtest_trades'] as const).includes(selected as keyof SectionFunctions) && settings.sectionFunctions[selected as keyof SectionFunctions] && <button className="button outline full studio-function-action" onClick={() => { const next = { ...settings.sectionFunctions }; delete next[selected as keyof SectionFunctions]; setSettings({ ...settings, sectionFunctions: next }); }}>Reset section rules</button>}
-                    <button className="button outline full studio-function-action" onClick={() => select('page', 'function')}>
+                    {!hasOwnFunction && <button className="button outline full studio-function-action" onClick={() => select('page', 'function')}>
                       Edit parent settings
-                    </button>
+                    </button>}
                   </>
                 ) : (
                   <>
@@ -1363,9 +1370,14 @@ export default function Studio({
                           </button>
                         )}
                         {portfolio && (
-                          <button className="button outline full studio-function-action" onClick={() => setPortfolioEditor('edit')}>
-                            <Pencil size={16} /> Edit holdings, date &amp; capital
-                          </button>
+                          <>
+                            <button className="button outline full studio-function-action" onClick={() => setPortfolioEditor('edit')}>
+                              <Pencil size={16} /> Edit holdings, date &amp; capital
+                            </button>
+                            <button className="button outline full studio-function-action" onClick={() => setPortfolioEditor('transactions')}>
+                              <Pencil size={16} /> Manage transactions
+                            </button>
+                          </>
                         )}
                         {portfolioLoading && <p role="status">Updating child sections from the selected portfolio…</p>}
                     </>}
@@ -1512,7 +1524,10 @@ export default function Studio({
           onClose={() => setPortfolioEditor(null)}
         />
       )}
-      {portfolioEditor && portfolioEditor !== 'rename' && (
+      {portfolioEditor === 'transactions' && portfolio && (
+        <TransactionsDialog portfolio={portfolio} onSaved={onPortfolioSaved} onClose={() => setPortfolioEditor(null)} />
+      )}
+      {portfolioEditor && portfolioEditor !== 'rename' && portfolioEditor !== 'transactions' && (
         <PortfolioDialog
           portfolio={portfolioEditor === 'edit' ? portfolio : null}
           instruments={instruments}

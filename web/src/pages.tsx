@@ -61,6 +61,8 @@ function isDarkBackground(background?: string): boolean {
 export function defaultLayout(page: Page): LayoutConfig {
   return {
     order: [...ORDERS[page]],
+    tablet_order: [...ORDERS[page]],
+    mobile_order: [...ORDERS[page]],
     hidden: [],
     titles: {},
     density: 'comfortable',
@@ -122,6 +124,7 @@ type Props = {
   analysis: Analysis;
   portfolioVersion?: Version;
   layout: LayoutConfig;
+  viewport?: 'desktop' | 'tablet' | 'mobile';
   backtest: Backtest | null;
   btBusy: boolean;
   btForm: BacktestForm;
@@ -145,6 +148,7 @@ export function Dashboard({
   analysis,
   portfolioVersion,
   layout,
+  viewport,
   backtest,
   btBusy,
   btForm,
@@ -163,6 +167,17 @@ export function Dashboard({
   intradayRange = null,
   liveSamples = [],
 }: Props) {
+  const [deviceViewport, setDeviceViewport] = useState<'desktop' | 'tablet' | 'mobile'>(() => {
+    if (typeof window === 'undefined') return 'desktop';
+    return window.innerWidth <= 760 ? 'mobile' : window.innerWidth < 1200 ? 'tablet' : 'desktop';
+  });
+  useEffect(() => {
+    if (viewport) return;
+    const update = () => setDeviceViewport(window.innerWidth <= 760 ? 'mobile' : window.innerWidth < 1200 ? 'tablet' : 'desktop');
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [viewport]);
+  const sectionOrder = (viewport || deviceViewport) === 'mobile' ? layout.mobile_order : (viewport || deviceViewport) === 'tablet' ? layout.tablet_order : layout.order;
   const { metrics: m, series, factors, signals, correlation, metadata } = analysis.result;
   const betaBenchmarkId = sectionFunctions?.rolling_beta?.benchmarkPortfolioId;
   const betaOverrideKey = betaBenchmarkId && betaBenchmarkId !== metadata.benchmark_portfolio_id ? `${analysis.id}:${betaBenchmarkId}` : '';
@@ -218,7 +233,8 @@ export function Dashboard({
   const growthSeries = liveGrowth?.point && page === 'portfolio'
     ? [...historicalGrowth.filter((point) => point.date !== liveChartPoint?.date), liveChartPoint!]
     : historicalGrowth;
-  const showLiveSeconds = page === 'portfolio' && liveSecondView;
+  const hasTransactions = !!portfolioVersion?.transactions?.length;
+  const showLiveSeconds = page === 'portfolio' && liveSecondView && !hasTransactions;
   const startingCapital = Number(portfolioVersion?.initial_capital || 10000);
   const cashWeight = Math.max(0, 1 - factors.reduce((total, asset) => total + asset.weight, 0));
   const usdAmount = (value: number) => new Intl.NumberFormat(getLocale(), {
@@ -228,7 +244,7 @@ export function Dashboard({
   const widgets: Record<string, ReactNode> = {};
   widgets.growth = (
     <>
-      {page === 'portfolio' && intradayRange ? <IntradayGrowth key={`${analysis.id}:${intradayRange}`} runId={analysis.id} range={intradayRange} benchmark={metadata.benchmark} area={areaFor('growth')} /> : <>
+      {page === 'portfolio' && intradayRange && !hasTransactions ? <IntradayGrowth key={`${analysis.id}:${intradayRange}`} runId={analysis.id} range={intradayRange} benchmark={metadata.benchmark} area={areaFor('growth')} /> : <>
       <div className="growth-meta">
         <span>
           Cumulative
@@ -300,7 +316,7 @@ export function Dashboard({
       </div>
       <div className="small-note">
         {portfolioVersion?.purchase_date ? `Purchased ${dateLabel(portfolioVersion.purchase_date)} · ` : ''}
-        Starting capital {usdAmount(startingCapital)} · USD cash {usdAmount(startingCapital * cashWeight)}{portfolioVersion?.purchase_date ? ' at purchase' : ''}.
+        Starting capital {usdAmount(startingCapital)} · USD cash {hasTransactions ? percent(cashWeight, 1) + ' of current value' : usdAmount(startingCapital * cashWeight)}{portfolioVersion?.purchase_date && !hasTransactions ? ' at purchase' : ''}.
       </div>
     </>
   );
@@ -330,7 +346,7 @@ export function Dashboard({
                   <strong>
                     {asset.period_return == null
                       ? '—'
-                      : percent(asset.weight * asset.period_return)}
+                      : percent(asset.contribution ?? asset.weight * asset.period_return)}
                   </strong>
                 </td>
               </tr>
@@ -854,7 +870,7 @@ export function Dashboard({
       <div className="metrics-strip">{metrics}</div>
       {controls}
       <div className="widgets-grid">
-        {layout.order
+        {sectionOrder
           .filter((key) => ORDERS[page].includes(key) && !layout.hidden.includes(key))
           .map((key) => (
             <section
@@ -899,7 +915,7 @@ export function Dashboard({
             </section>
           ))}
       </div>
-      {layout.order.every((key) => layout.hidden.includes(key)) && (
+      {sectionOrder.every((key) => layout.hidden.includes(key)) && (
         <div className="empty-chart">
           <p>All sections are hidden. Open Studio and choose Add sections to show them again.</p>
         </div>

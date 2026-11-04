@@ -717,9 +717,9 @@ export default function App() {
       <div className="chart-range-dropdown global-range-dropdown">
         <StudioSelect
           label={getLocale() === 'vi-VN' ? 'Chọn mốc thời gian hiển thị' : 'Choose displayed time range'}
-          value={activePage === 'portfolio' && liveSecondView ? '1s' : activePage === 'portfolio' && intradayRange ? intradayRange : period}
+          value={activePage === 'portfolio' && !portfolio?.latest_version.transactions?.length && liveSecondView ? '1s' : activePage === 'portfolio' && !portfolio?.latest_version.transactions?.length && intradayRange ? intradayRange : period}
           options={[
-            ...(activePage === 'portfolio' ? [
+            ...(activePage === 'portfolio' && !portfolio?.latest_version.transactions?.length ? [
               { value: '1s', label: '1s · Live' },
               ...INTRADAY_RANGES.map(({ value }) => ({ value, label: value })),
             ] : []),
@@ -962,7 +962,8 @@ export default function App() {
                 </div>
               ) : analysis ? (
                 <>
-                {activePage === 'portfolio' && intradayRange && <p className="intraday-scope" role="status">Chart window: {intradayRange}. Return, volatility and Sharpe above remain based on the {period} daily analysis. 1p / 15p / 30p mean minutes; 1h is one hour; 1d / 3d mean calendar days ending at the latest available bar.</p>}
+                {activePage === 'portfolio' && intradayRange && !portfolio?.latest_version.transactions?.length && <p className="intraday-scope" role="status">Chart window: {intradayRange}. Return, volatility and Sharpe above remain based on the {period} daily analysis. 1p / 15p / 30p mean minutes; 1h is one hour; 1d / 3d mean calendar days ending at the latest available bar.</p>}
+                {activePage === 'portfolio' && !!portfolio?.latest_version.transactions?.length && <p className="intraday-scope">Transaction portfolios use daily closing prices. Minute and live charts are unavailable for simulated trades.</p>}
                 <Dashboard
                   presentation={preferences.presentation}
                   sectionAppearance={preferences.sectionAppearance[activePage]}

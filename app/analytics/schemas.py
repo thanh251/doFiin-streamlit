@@ -87,6 +87,8 @@ class OptimizeInput(InputModel):
 
 class LayoutConfig(InputModel):
     order: list[str] = Field(max_length=10)
+    tablet_order: list[str] | None = Field(default=None, max_length=10)
+    mobile_order: list[str] | None = Field(default=None, max_length=10)
     hidden: list[str] = Field(default_factory=list, max_length=10)
     titles: dict[str, str] = Field(default_factory=dict)
     density: Literal["comfortable", "compact"] = "comfortable"
@@ -94,6 +96,10 @@ class LayoutConfig(InputModel):
 
     @model_validator(mode="after")
     def validate_titles(self):
+        if self.tablet_order is None:
+            self.tablet_order = list(self.order)
+        if self.mobile_order is None:
+            self.mobile_order = list(self.order)
         if any(len(title) > 100 for title in self.titles.values()):
             raise ValueError("Tiêu đề widget tối đa 100 ký tự.")
         return self
@@ -137,6 +143,7 @@ class FactorOutput(BaseModel):
     beta: float | None
     momentum: float | None
     period_return: float | None
+    contribution: float | None = None
     volatility: float | None
 
 

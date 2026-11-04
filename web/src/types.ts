@@ -2,6 +2,7 @@ export type Page = 'portfolio' | 'risk' | 'signals' | 'backtest' | 'factors';
 export type User = { id: string; email: string; display_name: string; has_password: boolean };
 export type Instrument = { id: string; symbol: string; name: string; asset_type: string };
 export type Allocation = { instrument_id: string; symbol: string; weight: string };
+export type PortfolioTransaction = { date: string; instrument_id: string; side: 'BUY' | 'SELL'; quantity: string; price: string; fee: string };
 export type Version = {
   id: string;
   version_number: number;
@@ -9,6 +10,7 @@ export type Version = {
   purchase_date: string | null;
   initial_capital: string;
   allocations: Allocation[];
+  transactions: PortfolioTransaction[];
 };
 export type Portfolio = {
   id: string;
@@ -31,6 +33,7 @@ export type Factor = {
   beta: number | null;
   momentum: number | null;
   period_return: number | null;
+  contribution?: number | null;
   volatility: number | null;
 };
 export type Metadata = {
@@ -93,6 +96,8 @@ export type Backtest = {
 };
 export type LayoutConfig = {
   order: string[];
+  tablet_order: string[];
+  mobile_order: string[];
   hidden: string[];
   titles: Record<string, string>;
   density: 'comfortable' | 'compact';

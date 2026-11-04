@@ -130,7 +130,8 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
         prices, fetched_at = load_prices(
             db,
             list(instruments.values()),
-            data.start_date - timedelta(days=400),
+            min(data.start_date, version.purchase_date or data.start_date,
+                benchmark_version.purchase_date or data.start_date) - timedelta(days=400),
             data.end_date,
             data.source,
             data.force_refresh,
@@ -147,6 +148,12 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
             data.risk_free_rate,
             data.short_window,
             data.long_window,
+            version.transactions or [],
+            version.purchase_date,
+            float(version.initial_capital),
+            benchmark_version.transactions or [],
+            benchmark_version.purchase_date,
+            float(benchmark_version.initial_capital),
         )
         result["growth_series"] = profile_growth_series(
             prices,
@@ -158,6 +165,10 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
             data.start_date,
             version.purchase_date,
             benchmark_version.purchase_date,
+            version.transactions or [],
+            float(version.initial_capital),
+            benchmark_version.transactions or [],
+            float(benchmark_version.initial_capital),
         )
     except ValueError as error:
         db.rollback()
@@ -189,7 +200,9 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
         "portfolio_name": portfolio.name,
         "version_number": version.version_number,
         "warnings": warnings,
-        "methodology": "Buy-and-hold theo tỷ trọng đầu kỳ; phần chưa phân bổ giữ USD tiền mặt không sinh lãi; giá đóng cửa điều chỉnh; 252 phiên/năm.",
+        "methodology": ("Paper trades at entered fill prices; remaining USD cash earns no interest; "
+                        "adjusted closing prices; 252 sessions/year." if version.transactions else
+                        "Buy-and-hold theo tỷ trọng đầu kỳ; phần chưa phân bổ giữ USD tiền mặt không sinh lãi; giá đóng cửa điều chỉnh; 252 phiên/năm."),
         "risk_free_rate": data.risk_free_rate,
     }
     return result, version, benchmark_version
@@ -491,17 +504,15 @@ def upgrade_portfolio_layout(page_key, config):
     """Upgrade saved layouts in memory, retaining order, hidden items and revision."""
     result = dict(config)
     removed = REMOVED_WIDGETS[page_key]
-    order = [key for key in result["order"] if key not in removed]
-    for key in WIDGETS[page_key]:
-        if key not in order:
-            if key == "allocation_comparison" and "growth" in order:
-                order.insert(order.index("growth") + 1, key)
-            else:
-                note = next(
-                    (i for i, value in enumerate(order) if value.endswith("_note")), len(order)
-                )
-                order.insert(note, key)
-    result["order"] = order
+    for field in ("order", "tablet_order", "mobile_order"):
+        order = [key for key in result.get(field, result["order"]) if key not in removed]
+        for key in WIDGETS[page_key]:
+            if key not in order:
+                if key == "allocation_comparison" and "growth" in order:
+                    order.insert(order.index("growth") + 1, key)
+                else:
+                    order.append(key)
+        result[field] = order
     result["hidden"] = [key for key in result.get("hidden", []) if key not in removed]
     result["titles"] = {
         key: value for key, value in result.get("titles", {}).items() if key not in removed
@@ -521,6 +532,8 @@ def get_layout(page_key: PageKey, identity: CurrentIdentity, db: DB):
             "revision": 0,
             "config": {
                 "order": WIDGETS[page_key],
+                "tablet_order": WIDGETS[page_key],
+                "mobile_order": WIDGETS[page_key],
                 "hidden": [],
                 "titles": {},
                 "density": "comfortable",
@@ -539,9 +552,12 @@ def save_layout(page_key: PageKey, data: LayoutInput, identity: CurrentIdentity,
     config = data.config
     legacy_extra = REMOVED_WIDGETS[page_key]
     if (
-        not (allowed - NEW_WIDGETS[page_key]) <= set(config.order)
-        or not set(config.order) <= allowed | legacy_extra
-        or len(config.order) != len(set(config.order))
+        any(
+            not (allowed - NEW_WIDGETS[page_key]) <= set(order)
+            or not set(order) <= allowed | legacy_extra
+            or len(order) != len(set(order))
+            for order in (config.order, config.tablet_order, config.mobile_order)
+        )
         or not set(config.hidden) <= allowed | legacy_extra
         or not set(config.titles) <= allowed | legacy_extra
     ):
