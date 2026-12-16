@@ -71,15 +71,19 @@ def fetch_research_prices(snapshot, source, settings):
             if source == "alpaca"
             else yahoo_prices(symbols, start, end)
         )
-        try:
-            vix = yahoo_prices(["^VIX"], start, end)
-            frame = frame.join(vix[["^VIX"]], how="left")
-            sources["^VIX"] = "Yahoo Finance (^VIX index)"
-        except Exception:
+        if source == "alpaca":
+            sources["^VIX"] = "unavailable (Alpaca IEX)"
             warnings.append(
-                "VIX chưa có dữ liệu từ Yahoo Finance; không thay bằng dữ liệu mô phỏng."
+                "Alpaca IEX không cung cấp chỉ số VIX; không thay bằng nguồn khác hoặc dữ liệu mô phỏng."
             )
-            sources["^VIX"] = "unavailable"
+        else:
+            try:
+                vix = yahoo_prices(["^VIX"], start, end)
+                frame = frame.join(vix[["^VIX"]], how="left")
+                sources["^VIX"] = "Yahoo Finance (^VIX index)"
+            except Exception:
+                warnings.append("VIX chưa có dữ liệu; không thay bằng dữ liệu mô phỏng.")
+                sources["^VIX"] = "unavailable"
     frame = frame.sort_index().replace([np.inf, -np.inf], np.nan)
     # Preserve the exact asset prices saved in the analysis; fresh fetches supply warm-up only.
     dates = pd.to_datetime(snapshot["dates"])
@@ -94,7 +98,11 @@ def build_research(snapshot, risk_free, frame, sources, warnings=None):
     symbols = snapshot["symbols"]
     px = np.asarray(snapshot["prices"], dtype=float)
     weights = np.asarray(snapshot["weights"], dtype=float)
-    growth = pd.Series((px / px[0]) @ weights + max(0.0, 1 - weights.sum()), index=dates)
+    growth = (
+        pd.Series(snapshot["portfolio_growth"], index=dates)
+        if snapshot.get("ledger_model")
+        else pd.Series((px / px[0]) @ weights + max(0.0, 1 - weights.sum()), index=dates)
+    )
     daily = growth.pct_change(fill_method=None).iloc[1:]
     asset_daily = pd.DataFrame(px, index=dates, columns=symbols).pct_change(fill_method=None)
     rf = (1 + risk_free) ** (1 / TRADING_DAYS) - 1
@@ -244,7 +252,7 @@ def research_for_analysis(result, source, risk_free, settings):
         "symbols": list(frame.columns),
         "prices": [[finite(value) for value in row] for row in frame.to_numpy()],
     }
-    return {"version": "paper-v1", "result": public, "snapshot": private}
+    return {"version": "paper-v2-alpaca-only", "result": public, "snapshot": private}
 
 
 def regime_backtest(

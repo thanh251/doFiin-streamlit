@@ -123,3 +123,20 @@ def test_research_endpoint_cache_privacy_and_regime_backtest(
         ).status_code
         == 404
     )
+
+
+def test_alpaca_research_never_fetches_other_provider(monkeypatch):
+    from app.analytics.research import fetch_research_prices
+
+    frame, result, _ = example()
+    monkeypatch.setattr(
+        "app.analytics.research.alpaca_prices", lambda *args: frame.drop(columns="^VIX")
+    )
+    monkeypatch.setattr(
+        "app.analytics.research.yahoo_prices", lambda *args: pytest.fail("unexpected Yahoo request")
+    )
+    fetched, sources, warnings = fetch_research_prices(result["snapshot"], "alpaca", None)
+    assert "^VIX" not in fetched
+    assert sources["^VIX"].startswith("unavailable")
+    assert all(source == "alpaca" for symbol, source in sources.items() if symbol != "^VIX")
+    assert warnings

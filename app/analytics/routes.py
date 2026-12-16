@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
+import pandas as pd
 from fastapi import APIRouter, Request
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -115,35 +116,72 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
             .where(PortfolioAllocation.portfolio_version_id == benchmark_version.id)
         )
     )
-    if not benchmark_allocations:
-        fail(422, "BENCHMARK_EMPTY", "Benchmark profile has no holdings.")
+
     common_start = max(
         data.start_date,
         version.purchase_date or data.start_date,
         benchmark_version.purchase_date or data.start_date,
     )
-    if common_start >= data.end_date:
+    if common_start > data.end_date:
         fail(422, "ANALYSIS_NO_OVERLAP", "The profiles have no shared trading period yet.")
     instruments = {instrument.id: instrument for _, instrument in allocations}
     instruments.update({instrument.id: instrument for _, instrument in benchmark_allocations})
+    traded_ids = {
+        UUID(str(t["instrument_id"]))
+        for v in (version, benchmark_version)
+        for t in v.transactions or []
+    }
+    instruments.update(
+        {i.id: i for i in db.scalars(select(Instrument).where(Instrument.id.in_(traded_ids)))}
+    )
+    own_weights = {i.symbol: float(a.weight) for a, i in allocations}
+    bench_weights = {i.symbol: float(a.weight) for a, i in benchmark_allocations}
+    for v, weights in ((version, own_weights), (benchmark_version, bench_weights)):
+        for t in v.transactions or []:
+            weights.setdefault(t["symbol"], 0.0)
+    ledger_mode = (
+        bool(version.transactions or benchmark_version.transactions)
+        or not allocations
+        or not benchmark_allocations
+    )
+
     try:
-        prices, fetched_at = load_prices(
-            db,
-            list(instruments.values()),
-            min(data.start_date, version.purchase_date or data.start_date,
-                benchmark_version.purchase_date or data.start_date) - timedelta(days=400),
-            data.end_date,
-            data.source,
-            data.force_refresh,
-            settings,
-        )
+        if ledger_mode and data.source == "alpaca":
+            if not instruments:
+                prices = pd.DataFrame(index=pd.date_range(common_start, data.end_date, freq="D"))
+            else:
+                prices = alpaca_prices(
+                    [i.symbol for i in instruments.values()],
+                    min(
+                        data.start_date,
+                        version.purchase_date or data.start_date,
+                        benchmark_version.purchase_date or data.start_date,
+                    )
+                    - timedelta(days=400),
+                    data.end_date,
+                    settings,
+                    adjustment="raw",
+                )
+            fetched_at = datetime.now(UTC)
+        else:
+            prices, fetched_at = load_prices(
+                db,
+                list(instruments.values()),
+                min(
+                    data.start_date,
+                    version.purchase_date or data.start_date,
+                    benchmark_version.purchase_date or data.start_date,
+                )
+                - timedelta(days=400),
+                data.end_date,
+                data.source,
+                data.force_refresh,
+                settings,
+            )
         result = build_analysis(
             prices,
-            {instrument.symbol: float(allocation.weight) for allocation, instrument in allocations},
-            {
-                instrument.symbol: float(allocation.weight)
-                for allocation, instrument in benchmark_allocations
-            },
+            own_weights,
+            bench_weights,
             common_start,
             data.risk_free_rate,
             data.short_window,
@@ -155,21 +193,25 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
             benchmark_version.purchase_date,
             float(benchmark_version.initial_capital),
         )
-        result["growth_series"] = profile_growth_series(
-            prices,
-            {instrument.symbol: float(allocation.weight) for allocation, instrument in allocations},
-            {
-                instrument.symbol: float(allocation.weight)
-                for allocation, instrument in benchmark_allocations
-            },
-            data.start_date,
-            version.purchase_date,
-            benchmark_version.purchase_date,
-            version.transactions or [],
-            float(version.initial_capital),
-            benchmark_version.transactions or [],
-            float(benchmark_version.initial_capital),
-        )
+        if not ledger_mode:
+            result["growth_series"] = profile_growth_series(
+                prices,
+                {
+                    instrument.symbol: float(allocation.weight)
+                    for allocation, instrument in allocations
+                },
+                {
+                    instrument.symbol: float(allocation.weight)
+                    for allocation, instrument in benchmark_allocations
+                },
+                data.start_date,
+                version.purchase_date,
+                benchmark_version.purchase_date,
+                version.transactions or [],
+                float(version.initial_capital),
+                benchmark_version.transactions or [],
+                float(benchmark_version.initial_capital),
+            )
     except ValueError as error:
         db.rollback()
         fail(422, "MARKET_DATA_UNAVAILABLE", str(error))
@@ -181,6 +223,19 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
             "Nguồn giá chưa sẵn sàng. Thử lại sau.",
         )
     warnings = []
+    if ledger_mode:
+        warnings.append(
+            "Sổ giao dịch dùng giá khớp do người dùng nhập và giá Alpaca không điều chỉnh. Chưa tự hạch toán cổ tức/chia tách."
+        )
+        if any(
+            not t.get("executed_at")
+            for v in (version, benchmark_version)
+            for t in v.transactions or []
+        ):
+            warnings.append(
+                "Giao dịch cũ chỉ có ngày được quy ước tại 16:00 New York, không coi là có thời điểm khớp chính xác."
+            )
+
     if data.source == "demo":
         warnings.append(
             "Dữ liệu giá được mô phỏng có seed cố định, không phải giá thị trường. Lịch mô phỏng dùng ngày trong tuần."
@@ -200,9 +255,11 @@ def build_analysis_preview(data: AnalysisInput, identity: CurrentIdentity, db: D
         "portfolio_name": portfolio.name,
         "version_number": version.version_number,
         "warnings": warnings,
-        "methodology": ("Paper trades at entered fill prices; remaining USD cash earns no interest; "
-                        "adjusted closing prices; 252 sessions/year." if version.transactions else
-                        "Buy-and-hold theo tỷ trọng đầu kỳ; phần chưa phân bổ giữ USD tiền mặt không sinh lãi; giá đóng cửa điều chỉnh; 252 phiên/năm."),
+        "methodology": (
+            "Danh mục biến động theo sổ mua/bán thực nhập; giá vốn bình quân có phí; giá Alpaca không điều chỉnh; tiền mặt không sinh lãi; 252 phiên/năm."
+            if ledger_mode
+            else "Buy-and-hold theo tỷ trọng đầu kỳ; tiền mặt không sinh lãi; giá đóng cửa điều chỉnh; 252 phiên/năm."
+        ),
         "risk_free_rate": data.risk_free_rate,
     }
     return result, version, benchmark_version
@@ -250,26 +307,52 @@ def preview_studio(data: StudioPreviewInput, identity: CurrentIdentity, db: DB, 
 
 @router.post("/analysis-runs", status_code=201, response_model=AnalysisOutput)
 def analyze(data: AnalysisInput, identity: CurrentIdentity, db: DB, request: Request):
+    allowed_sources = getattr(request.app.state, "allowed_analysis_sources", None)
+    if allowed_sources is not None and data.source not in allowed_sources:
+        fail(422, "SOURCE_NOT_ALLOWED", "Dashboard chỉ sử dụng dữ liệu thật từ Alpaca IEX.")
     settings = request.app.state.settings
     result, version, benchmark_version = build_analysis_preview(data, identity, db, settings)
     if data.source == "alpaca":
         snapshot = result["snapshot"]
         symbols = list(snapshot["base_prices"])
         last_date = date.fromisoformat(result["metadata"]["last_date"])
-        try:
-            raw = alpaca_prices(symbols, last_date, last_date, settings, adjustment="raw")
-            snapshot["live_reference"] = {
-                symbol: {
-                    "base": snapshot["base_prices"][symbol],
-                    "last_adjusted": snapshot["last_prices"][symbol],
-                    "last_raw": float(raw[symbol].dropna().iloc[-1]),
+        if symbols:
+            try:
+                raw = alpaca_prices(symbols, last_date, last_date, settings, adjustment="raw")
+                snapshot["live_reference"] = {
+                    symbol: {
+                        "base": snapshot["base_prices"][symbol],
+                        "last_adjusted": float(raw[symbol].dropna().iloc[-1])
+                        if snapshot.get("price_adjustment") == "raw"
+                        else snapshot["last_prices"][symbol],
+                        "last_raw": float(raw[symbol].dropna().iloc[-1]),
+                    }
+                    for symbol in symbols
+                    if not raw[symbol].dropna().empty
                 }
-                for symbol in symbols
-            }
-        except (ValueError, KeyError, IndexError):
-            result["metadata"]["warnings"].append(
-                "Live chart chưa có giá tham chiếu; biểu đồ lịch sử vẫn hoạt động."
-            )
+            except (ValueError, KeyError, IndexError):
+                result["metadata"]["warnings"].append(
+                    "Giá tham chiếu live chưa đủ; kết quả lịch sử vẫn hoạt động."
+                )
+                if snapshot.get("price_adjustment") == "raw":
+                    snapshot["live_reference"] = {
+                        s: {
+                            "base": base,
+                            "last_adjusted": snapshot["last_prices"][s],
+                            "last_raw": snapshot["last_prices"][s],
+                        }
+                        for s, base in snapshot["base_prices"].items()
+                        if s in snapshot["last_prices"]
+                    }
+        if snapshot.get("price_adjustment") == "raw":
+            references = snapshot.setdefault("live_reference", {})
+            for s, base in snapshot["base_prices"].items():
+                if s not in references and s in snapshot["last_prices"]:
+                    references[s] = dict(
+                        base=base,
+                        last_raw=snapshot["last_prices"][s],
+                        last_adjusted=snapshot["last_prices"][s],
+                    )
     run = AnalysisRun(
         user_id=identity.user.id,
         portfolio_version_id=version.id,
@@ -326,7 +409,11 @@ def get_intraday_growth(
     now = datetime.now(UTC)
     symbols = sorted(set(snapshot["symbols"]) | set(snapshot["benchmark_weights"]))
     try:
-        frame = request.app.state.intraday_prices.get(symbols, now)
+        frame = (
+            request.app.state.intraday_prices.get(symbols, now, adjustment="raw")
+            if snapshot.get("ledger_model")
+            else request.app.state.intraday_prices.get(symbols, now)
+        )
         return intraday_growth(frame, snapshot, range, now)
     except ValueError as error:
         fail(422, "INTRADAY_DATA_UNAVAILABLE", str(error))
@@ -334,7 +421,7 @@ def get_intraday_growth(
 
 def ensure_research(run, db, settings):
     existing = run.result.get("paper")
-    if existing and existing.get("version") == "paper-v1":
+    if existing and existing.get("version") == "paper-v2-alpaca-only":
         return existing
     try:
         package = research_for_analysis(
@@ -379,13 +466,23 @@ def simulate_portfolio(run_id: UUID, data: SimulationInput, identity: CurrentIde
 
 
 @router.post("/analysis-runs/{run_id}/trade-scenario", response_model=BacktestResult)
-def preview_trade_scenario(run_id: UUID, data: BacktestPreviewInput, identity: CurrentIdentity, db: DB):
+def preview_trade_scenario(
+    run_id: UUID, data: BacktestPreviewInput, identity: CurrentIdentity, db: DB
+):
     run = owned_analysis(db, run_id, identity.user.id)
     if data.strategy == "REGIME_SWITCHING":
-        fail(422, "UNSUPPORTED_STRATEGY", "Trade section currently supports buy and hold or MA crossover.")
+        fail(
+            422,
+            "UNSUPPORTED_STRATEGY",
+            "Trade section currently supports buy and hold or MA crossover.",
+        )
     result = backtest(
-        run.result["snapshot"], data.strategy, data.initial_capital,
-        data.fee_bps, data.slippage_bps, data.rebalance_frequency,
+        run.result["snapshot"],
+        data.strategy,
+        data.initial_capital,
+        data.fee_bps,
+        data.slippage_bps,
+        data.rebalance_frequency,
         run.parameters["risk_free_rate"],
     )
     result["metadata"] = run.result["metadata"]

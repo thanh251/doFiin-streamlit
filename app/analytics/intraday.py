@@ -31,7 +31,7 @@ class IntradayOutput(BaseModel):
     warnings: list[str]
 
 
-def alpaca_minutes(symbols, settings, now):
+def alpaca_minutes(symbols, settings, now, adjustment="all"):
     if not settings.alpaca_api_key or not settings.alpaca_api_secret:
         raise ValueError("Điền ALPACA_API_KEY và ALPACA_API_SECRET vào .env để xem giá phút.")
     # Fetch recent sessions too, so weekends/closed markets show the last available window.
@@ -39,7 +39,7 @@ def alpaca_minutes(symbols, settings, now):
         "symbols": ",".join(symbols),
         "timeframe": "1Min",
         "feed": "iex",
-        "adjustment": "all",
+        "adjustment": adjustment,
         "start": (now - timedelta(days=8)).isoformat(),
         "end": (now.replace(second=0, microsecond=0) - timedelta(microseconds=1)).isoformat(),
         "limit": 10000,
@@ -107,13 +107,18 @@ class IntradayPrices:
         self.lock = threading.Lock()
         self.cache = {}
 
-    def get(self, symbols, now):
-        key = tuple(sorted(symbols))
+    def get(self, symbols, now, adjustment="all"):
+        ordered = tuple(sorted(symbols))
+        key = (ordered, now.date(), adjustment)
         with self.lock:
             cached = self.cache.get(key)
             if cached and time.monotonic() - cached[0] < 60:
                 return cached[1].copy()
-            frame = alpaca_minutes(list(key), self.settings, now)
+            frame = (
+                alpaca_minutes(list(ordered), self.settings, now)
+                if adjustment == "all"
+                else alpaca_minutes(list(ordered), self.settings, now, adjustment=adjustment)
+            )
             if len(self.cache) >= 8:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[key] = (time.monotonic(), frame)
@@ -123,7 +128,7 @@ class IntradayPrices:
 def intraday_growth(frame, snapshot, chart_range, now=None):
     """Value original holdings, then rebase both profiles to 100 at the window start."""
     now = now or datetime.now(UTC)
-    frame = frame.sort_index().dropna()
+    frame = frame.sort_index() if snapshot.get("ledger_model") else frame.sort_index().dropna()
     frame = frame.loc[frame.index <= pd.Timestamp(now)]
     if snapshot.get("dates"):
         frame = frame.loc[frame.index >= pd.Timestamp(snapshot["dates"][0], tz="UTC")]
@@ -139,7 +144,14 @@ def intraday_growth(frame, snapshot, chart_range, now=None):
     if not required.issubset(shown.columns) or not required.issubset(bases):
         raise ValueError("Thiếu giá của tài sản trong profile. Chạy lại phân tích.")
 
-    def profile(weights):
+    def profile(weights, model=None):
+        if model:
+            from app.ledger import value_model
+
+            values, _ = value_model(shown, model, now=now)
+            if values.isna().any() or values.iloc[0] <= 0:
+                raise ValueError("Thiếu giá để định giá vị thế thực trong cửa sổ.")
+            return values / values.iloc[0] * 100
         values = pd.Series(max(0.0, 1 - sum(weights.values())), index=shown.index)
         for symbol, weight in weights.items():
             base = float(bases[symbol])
@@ -150,7 +162,10 @@ def intraday_growth(frame, snapshot, chart_range, now=None):
             raise ValueError("Giá trị profile không hợp lệ.")
         return values / values.iloc[0] * 100
 
-    portfolio, reference = profile(primary), profile(benchmark)
+    portfolio, reference = (
+        profile(primary, snapshot.get("ledger_model")),
+        profile(benchmark, snapshot.get("benchmark_ledger_model")),
+    )
     stale = (pd.Timestamp(now) - end).total_seconds() > 300
     warnings = [
         "Giá đóng cửa từng phút IEX trong giờ giao dịch chính; UTC trên API, giờ thiết bị trên biểu đồ.",

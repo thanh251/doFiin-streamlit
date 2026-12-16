@@ -11,6 +11,7 @@ from pydantic import (
     StringConstraints,
     field_serializer,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -102,14 +103,38 @@ class PortfolioTransaction(InputModel):
     quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
     price: Decimal = Field(gt=0, max_digits=14, decimal_places=4)
     fee: Decimal = Field(default=Decimal("0"), ge=0, max_digits=14, decimal_places=2)
+    executed_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def valid_execution(self):
+        from datetime import UTC
+        from zoneinfo import ZoneInfo
+
+        if self.executed_at is not None:
+            if self.executed_at.tzinfo is None:
+                raise ValueError("Thời điểm khớp lệnh cần có múi giờ.")
+            if self.executed_at > datetime.now(UTC):
+                raise ValueError("Không ghi nhận giao dịch trong tương lai.")
+            if self.executed_at.astimezone(ZoneInfo("America/New_York")).date() != self.date:
+                raise ValueError("Ngày giao dịch phải khớp ngày New York của thời điểm khớp lệnh.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_trade(self, handler):
+        result = handler(self)
+        if self.executed_at is None:
+            result.pop("executed_at", None)
+        return result
 
 
 class TransactionConfiguration(InputModel):
     expected_version: int = Field(ge=1)
-    transactions: list[PortfolioTransaction]
+    transactions: list[PortfolioTransaction] = Field(max_length=10000)
 
 
 class PortfolioCreate(ConfigurationInput):
+    allocations: list[AllocationInput] = Field(min_length=0, max_length=100)
+    start_in_cash: bool = False
     name: NonEmptyName
     description: str | None = Field(default=None, max_length=2000)
     base_currency: Literal["USD"] = "USD"
@@ -120,6 +145,12 @@ class PortfolioCreate(ConfigurationInput):
 
     @model_validator(mode="after")
     def validate_purchase_date(self):
+        if not self.allocations and not self.start_in_cash:
+            raise ValueError("Chọn tài sản hoặc chọn khởi tạo hoàn toàn bằng tiền mặt.")
+        if self.start_in_cash and not self.purchase_date:
+            raise ValueError("Danh mục tiền mặt cần ngày khởi tạo.")
+        if self.start_in_cash and self.allocations:
+            raise ValueError("Danh mục khởi tạo tiền mặt không có phân bổ tài sản đầu kỳ.")
         if self.purchase_date and not date(2018, 1, 1) <= self.purchase_date <= date.today():
             raise ValueError("Purchase date must be between 2018 and today.")
         return self

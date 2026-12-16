@@ -1,3 +1,36 @@
+# doFiin · Streamlit + FastAPI
+
+Dashboard phân tích danh mục với 5 tab cố định: **Danh mục / Rủi ro / Tín hiệu / Kiểm thử / Yếu tố**. Giao diện mới không dùng React, Node.js, Studio hoặc tùy biến bố cục.
+
+## Chạy dashboard
+
+Cần Python 3.12+ (đã kiểm tra trên Python 3.12).
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dashboard.lock
+python run_dashboard.py
+```
+
+Windows: dùng `.venv\Scripts\activate` thay cho `source .venv/bin/activate`.
+
+Mở **http://127.0.0.1:8501**. Chọn nhiều danh mục để so sánh; biểu đồ và chỉ số **tự cập nhật mỗi 5 giây**, không có nút Chạy phân tích. Nút **＋ Tạo danh mục** tìm tài sản trực tiếp trên Alpaca, hiển thị giá mới nhất rồi cho nhập tỷ trọng/vốn. Workspace mới bắt đầu trống; không tự tạo danh mục hoặc danh sách mã mẫu. FastAPI docs: http://127.0.0.1:8000/docs. `Ctrl+C` dừng cả hai tiến trình.
+
+Dashboard local dùng chung một không gian danh mục, không cần đăng nhập hoặc tạo tài khoản. Danh mục được giữ khi tải lại trang. Các tài khoản tạo trước đó không bị xóa.
+
+Nếu chưa cấu hình `.env`, launcher tạo SQLite local và JWT secret riêng trong `.local-runtime/dashboard/`, chạy migrations, không seed danh sách tài sản. Dữ liệu được giữ qua các lần khởi động. Nếu đã cấu hình `DATABASE_URL`, launcher dùng DB đó và chạy migrations trên DB đã cấu hình.
+
+Dashboard chỉ sử dụng **giá thật từ Alpaca IEX**. Cấu hình `ALPACA_API_KEY` và `ALPACA_API_SECRET` trong `.env` ở backend. Lỗi xác thực/nguồn được hiển thị; không tự đổi sang giá mô phỏng. Danh mục hiện hỗ trợ **cổ phiếu Mỹ / USD** theo backend gốc.
+
+Xem [hướng dẫn dashboard, cấu hình và phương pháp](docs/STREAMLIT.md).
+
+---
+
+## Tài liệu phiên bản React gốc
+
+Phần bên dưới giữ lại để tham khảo backend và lịch sử dự án. Các lệnh Node/React không cần dùng khi chạy dashboard Streamlit.
+
 # doFiin — Portfolio Analytics · Demo 1
 
 Web React/TypeScript + backend FastAPI/PostgreSQL cho bài tập quản lý và phân tích danh mục đầu tư. Giao diện tiếng Việt, responsive desktop/tablet/mobile, theo phong cách Figma doFiin.
@@ -118,3 +151,5 @@ Source demo 1 được chuẩn bị trên lịch sử main của repo này. Máy
 ## Giới hạn
 
 Demo xử lý đồng bộ, tối đa 12 tài sản/5 năm mỗi lần phân tích. Chưa có worker queue, app native, giao dịch thật hoặc thanh toán thật. Trước khi public production cần bổ sung bảo vệ auth/rate limit, vận hành, nguồn dữ liệu và chính sách sử dụng phù hợp.
+
+Dashboard hỗ trợ danh mục thay đổi theo sổ mua/bán: mua mã mới, bán một phần/toàn bộ, tiền mặt, giá vốn bình quân và lãi/lỗ; giá thị trường từ Alpaca. Xem quy trình và giới hạn tại [hướng dẫn dashboard](docs/STREAMLIT.md#danh-mục-thay-đổi-theo-giao-dịch).

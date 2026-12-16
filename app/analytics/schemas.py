@@ -48,7 +48,7 @@ class AnalysisInput(InputModel):
 
     @model_validator(mode="after")
     def validate_period(self):
-        if self.start_date >= self.end_date:
+        if self.start_date > self.end_date:
             raise ValueError("Ngày bắt đầu phải trước ngày kết thúc.")
         if (self.end_date - self.start_date).days > 5 * 366:
             raise ValueError("Demo 1 hỗ trợ tối đa 5 năm mỗi lần phân tích.")
@@ -184,6 +184,7 @@ class AnalysisMetadata(BaseModel):
 
 
 class AnalysisResult(BaseModel):
+    ledger: dict | None = None
     return_distribution: list[dict] = Field(default_factory=list)
     metrics: dict[str, float | None]
     series: list[SeriesPoint]

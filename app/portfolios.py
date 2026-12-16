@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
@@ -36,6 +36,8 @@ def owned_portfolio(db, portfolio_id, user_id):
 
 
 def validate_instruments(db, allocations, catalog):
+    if not allocations:
+        return
     ids = {item.instrument_id for item in allocations}
     instruments = list(
         db.scalars(
@@ -61,7 +63,15 @@ def validate_instruments(db, allocations, catalog):
         )
 
 
-def save_version(db, portfolio_id, number, allocations, purchase_date=None, initial_capital=None, transactions=None):
+def save_version(
+    db,
+    portfolio_id,
+    number,
+    allocations,
+    purchase_date=None,
+    initial_capital=None,
+    transactions=None,
+):
     version = PortfolioVersion(
         portfolio_id=portfolio_id,
         version_number=number,
@@ -102,8 +112,10 @@ def version_output(db, version):
             AllocationOutput(instrument_id=row.instrument_id, symbol=symbol, weight=row.weight)
             for row, symbol in rows
         ],
-        transactions=[{key: value for key, value in item.items() if key != "symbol"}
-                      for item in (version.transactions or [])],
+        transactions=[
+            {key: value for key, value in item.items() if key != "symbol"}
+            for item in (version.transactions or [])
+        ],
     )
 
 
@@ -213,11 +225,14 @@ def create_portfolio(data: PortfolioCreate, identity: CurrentIdentity, db: DB, r
 def list_portfolios(
     identity: CurrentIdentity,
     db: DB,
+    request: Request,
     include_archived: bool = False,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    if ensure_default_profiles(db, identity.user.id):
+    if getattr(request.app.state, "auto_create_profiles", True) and ensure_default_profiles(
+        db, identity.user.id
+    ):
         db.commit()
     statement = select(Portfolio).where(Portfolio.user_id == identity.user.id)
     if not include_archived:
@@ -271,7 +286,11 @@ def update_configuration(
     )
     if previous.transactions:
         db.rollback()
-        fail(409, "TRANSACTIONS_EXIST", "Clear the transaction history before editing starting holdings, date or capital.")
+        fail(
+            409,
+            "TRANSACTIONS_EXIST",
+            "Clear the transaction history before editing starting holdings, date or capital.",
+        )
     save_version(
         db,
         portfolio_id,
@@ -287,76 +306,132 @@ def update_configuration(
 
 
 @router.put("/portfolios/{portfolio_id}/transactions", response_model=PortfolioDetail)
-def update_transactions(portfolio_id: UUID, request: Request, data: TransactionConfiguration,
-                        identity: CurrentIdentity, db: DB):
+def update_transactions(
+    portfolio_id: UUID,
+    request: Request,
+    data: TransactionConfiguration,
+    identity: CurrentIdentity,
+    db: DB,
+):
     portfolio, version, allocations, serialized, _ = validate_transaction_changes(
-        portfolio_id, request, data, identity, db)
-    changed = db.execute(update(Portfolio).where(
-        Portfolio.id == portfolio_id, Portfolio.current_version == data.expected_version,
-        Portfolio.user_id == identity.user.id, Portfolio.archived_at.is_(None),
-    ).values(current_version=data.expected_version + 1, updated_at=utcnow())
-      .execution_options(synchronize_session=False))
+        portfolio_id, request, data, identity, db
+    )
+    changed = db.execute(
+        update(Portfolio)
+        .where(
+            Portfolio.id == portfolio_id,
+            Portfolio.current_version == data.expected_version,
+            Portfolio.user_id == identity.user.id,
+            Portfolio.archived_at.is_(None),
+        )
+        .values(current_version=data.expected_version + 1, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
     if changed.rowcount != 1:
         db.rollback()
         fail(409, "VERSION_CONFLICT", "Portfolio changed. Reload before saving.")
-    save_version(db, portfolio_id, data.expected_version + 1, allocations,
-                 version.purchase_date, version.initial_capital, serialized)
+    save_version(
+        db,
+        portfolio_id,
+        data.expected_version + 1,
+        allocations,
+        version.purchase_date,
+        version.initial_capital,
+        serialized,
+    )
     db.commit()
     db.refresh(portfolio)
     return detail_output(db, portfolio)
 
 
 @router.post("/portfolios/{portfolio_id}/transactions/preview")
-def preview_transactions(portfolio_id: UUID, request: Request, data: TransactionConfiguration,
-                         identity: CurrentIdentity, db: DB):
+def preview_transactions(
+    portfolio_id: UUID,
+    request: Request,
+    data: TransactionConfiguration,
+    identity: CurrentIdentity,
+    db: DB,
+):
     _, _, _, _, summary = validate_transaction_changes(portfolio_id, request, data, identity, db)
     return summary
 
 
 def validate_transaction_changes(portfolio_id, request, data, identity, db):
-    from app.analytics.engine import transaction_values
-    from app.analytics.market import load_prices
+    from app.ledger import replay
+    from app.ledger_runtime import book_output, model_for_version, version_instruments
 
     portfolio = owned_portfolio(db, portfolio_id, identity.user.id)
     if portfolio.archived_at:
         fail(409, "PORTFOLIO_ARCHIVED", "Archived portfolio cannot be modified.")
-    version = db.scalar(select(PortfolioVersion).where(
-        PortfolioVersion.portfolio_id == portfolio_id,
-        PortfolioVersion.version_number == data.expected_version,
-    ))
+    version = db.scalar(
+        select(PortfolioVersion).where(
+            PortfolioVersion.portfolio_id == portfolio_id,
+            PortfolioVersion.version_number == data.expected_version,
+        )
+    )
     if version is None or portfolio.current_version != data.expected_version:
         fail(409, "VERSION_CONFLICT", "Portfolio changed. Reload before saving.")
-    allocations = list(db.scalars(select(PortfolioAllocation).where(
-        PortfolioAllocation.portfolio_version_id == version.id,
-    )))
-    instruments = {item.instrument_id: db.get(Instrument, item.instrument_id) for item in allocations}
-    first_date = version.purchase_date
-    if first_date is None:
+    if not version.purchase_date:
         fail(422, "PURCHASE_DATE_REQUIRED", "Set a purchase date before adding trades.")
-    if any(trade.instrument_id not in instruments or not first_date <= trade.date <= date.today()
-           for trade in data.transactions):
-        fail(422, "INVALID_TRADE", "Trades must use portfolio assets and dates after purchase.")
+    ids = {t.instrument_id for t in data.transactions}
+    _, known = version_instruments(db, version)
+    available = {
+        i.id: i
+        for i in db.scalars(
+            select(Instrument).where(Instrument.id.in_(ids), Instrument.currency == "USD")
+        )
+    }
+    new_assets = {i.symbol for key, i in available.items() if key not in known}
+    if (
+        set(available) != ids
+        or any(not i.is_active and key not in known for key, i in available.items())
+        or any(t.date < version.purchase_date or t.date > date.today() for t in data.transactions)
+    ):
+        fail(422, "INVALID_TRADE", "Tài sản/ngày giao dịch không hợp lệ.")
+    if new_assets:
+        try:
+            supported = request.app.state.alpaca_assets.supported(new_assets)
+        except CatalogUnavailable as error:
+            fail(503, "ALPACA_UNAVAILABLE", str(error))
+        if new_assets - supported:
+            fail(
+                422,
+                "UNSUPPORTED_ALPACA_ASSET",
+                "Alpaca chưa xác nhận được dữ liệu tài sản giao dịch.",
+            )
     serialized = [
-        {**trade.model_dump(mode="json"), "symbol": instruments[trade.instrument_id].symbol}
-        for trade in data.transactions
+        {**t.model_dump(mode="json"), "symbol": available[t.instrument_id].symbol}
+        for t in data.transactions
     ]
-    if not serialized:
-        summary = {"cash": None, "shares": {}, "portfolio_value": None,
-                   "as_of": first_date.isoformat()}
-        return portfolio, version, allocations, serialized, summary
     try:
-        prices, _ = load_prices(db, list(instruments.values()), first_date - timedelta(days=5),
-                                date.today(), "demo" if request.app.state.settings.app_env == "test" else "alpaca",
-                                False, request.app.state.settings)
-        growth = transaction_values(prices, {instruments[item.instrument_id].symbol: float(item.weight)
-                                             for item in allocations}, first_date, serialized, version.initial_capital)
+        model, allocations, instruments = model_for_version(request, db, version)
+        model["transactions"] = serialized
+        replay(
+            model
+        )  # Validate the complete chronological book, including cash and share availability.
+        instruments.update(available)
+        output = book_output(request, model, instruments)
     except ValueError as error:
         fail(422, "INVALID_TRADE", str(error))
-    summary = {"cash": round(growth.attrs["cash"], 2),
-               "shares": growth.attrs["shares"],
-               "portfolio_value": round(float(growth.iloc[-1]) * float(version.initial_capital), 2),
-               "as_of": growth.index[-1].date().isoformat()}
-    return portfolio, version, allocations, serialized, summary
+    return portfolio, version, allocations, serialized, output
+
+
+@router.get("/portfolios/{portfolio_id}/ledger")
+def get_ledger(portfolio_id: UUID, request: Request, identity: CurrentIdentity, db: DB):
+    from app.ledger_runtime import book_output, model_for_version
+
+    portfolio = owned_portfolio(db, portfolio_id, identity.user.id)
+    version = db.scalar(
+        select(PortfolioVersion).where(
+            PortfolioVersion.portfolio_id == portfolio_id,
+            PortfolioVersion.version_number == portfolio.current_version,
+        )
+    )
+    try:
+        model, _, instruments = model_for_version(request, db, version)
+        return dict(book_output(request, model, instruments), version=portfolio.current_version)
+    except ValueError as error:
+        fail(422, "LEDGER_UNAVAILABLE", str(error))
 
 
 @router.patch("/portfolios/{portfolio_id}", response_model=PortfolioDetail)

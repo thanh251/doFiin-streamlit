@@ -27,9 +27,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "httpx>=0.28,<1", "ruff>=0.9,<1"]
+dashboard = ["streamlit>=1.64,<2", "plotly>=6,<7", "httpx>=0.28,<1"]
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["app*", "dashboard*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

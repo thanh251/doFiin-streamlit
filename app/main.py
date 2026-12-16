@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -19,7 +19,7 @@ from app.config import Settings, get_settings
 from app.db import make_engine, make_session_factory
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, serve_web: bool = True) -> FastAPI:
     settings = settings or get_settings()
     engine = make_engine(settings.database_url)
 
@@ -108,9 +108,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 },
             )
 
-    app.include_router(auth.router, prefix="/api/v1")
+    if serve_web:
+        app.include_router(auth.router, prefix="/api/v1")
     app.include_router(portfolios.router, prefix="/api/v1")
-    app.include_router(analytics_router, prefix="/api/v1")
+    selected_analytics = analytics_router
+    if not serve_web:
+        selected_analytics = APIRouter(
+            routes=[
+                route
+                for route in analytics_router.routes
+                if not any(
+                    part in route.path for part in ("/layouts/", "/studio-preview", "/subscription")
+                )
+            ]
+        )
+    app.include_router(selected_analytics, prefix="/api/v1")
+    if not serve_web:
+        return app
     web_dist = Path(__file__).resolve().parents[1] / "web" / "dist"
     if (web_dist / "assets").exists():
         app.mount("/assets", StaticFiles(directory=web_dist / "assets"), name="web-assets")
