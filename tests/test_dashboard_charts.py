@@ -143,3 +143,93 @@ def test_chart_failure_does_not_block_other_interval():
     with pytest.raises(APIError):
         data.get("1s")
     assert data.get("1min")["p1"]["series"] == ["minute"]
+
+
+@pytest.mark.parametrize(
+    "interval", ["1s", "3s", "10s", "30s", "60s", "1min", "5min", "15min", "30min", "60min"]
+)
+def test_all_intervals_sample_existing_values_and_do_not_use_future(interval):
+    from app.chart_sampling import SECOND_INTERVALS
+
+    is_seconds = interval in SECOND_INTERVALS
+    index = pd.date_range(
+        "2024-01-03T14:00Z", periods=901 if is_seconds else 181, freq="s" if is_seconds else "min"
+    )
+    frame = pd.DataFrame({"AAPL": range(100, 100 + len(index)), "MSFT": 100.0}, index=index)
+    result = chart_payload(frame, snapshot(), interval, index[-1].to_pydatetime())
+    points = result["series"]
+    assert len(points) >= 2
+    assert pd.Timestamp(points[-1]["date"]) <= index[-1]
+    assert all(pd.Timestamp(point["date"]) in index for point in points)
+    # The sample keeps real closing observations, not averages or new prices.
+    for point in result["assets"]:
+        assert point["price"] == frame.loc[pd.Timestamp(point["date"]), point["symbol"]]
+
+
+def test_calendar_sampling_keeps_actual_dates_missing_values_and_partial_quarter():
+    from app.chart_sampling import sample_rows
+
+    rows = [
+        {"date": "2024-01-02", "portfolio": 100},
+        {"date": "2024-01-31", "portfolio": None},
+        {"date": "2024-02-29", "portfolio": 110},
+        {"date": "2024-03-28", "portfolio": 120},
+        {"date": "2024-04-05", "portfolio": 115},
+    ]
+    monthly = sample_rows(rows, "1mo")
+    assert monthly == rows[1:]
+    assert monthly[0]["portfolio"] is None
+    assert sample_rows(rows, "1q") == rows[3:]
+
+
+def test_second_window_is_honored_and_api_rejects_excess_history():
+    from pydantic import ValidationError
+
+    from app.dashboard_api import ChartSeriesInput
+
+    index = pd.date_range("2024-01-03T15:00Z", periods=901, freq="s")
+    frame = pd.DataFrame({"AAPL": 100.0, "MSFT": 100.0}, index=index)
+    payload = chart_payload(frame, snapshot(), "3s", index[-1].to_pydatetime(), window_seconds=60)
+    assert pd.Timestamp(payload["window_start"]) >= index[-1] - pd.Timedelta(seconds=60)
+    with pytest.raises(ValidationError):
+        ChartSeriesInput(
+            run_ids=["b32d6b33-f3ad-42ee-8d24-6b423c58d499"], interval="3s", window_seconds=3600
+        )
+
+
+def test_chart_cache_separates_windows_and_calendar_returns_marked_series():
+    from dashboard.chart_controls import ChartData
+
+    calls = []
+
+    def request(method, path, payload):
+        calls.append(payload)
+        return {"results": [{"id": "run1", "series": [payload["window_seconds"]], "assets": []}]}
+
+    result = {
+        "series": [
+            {"date": "2024-01-30", "portfolio": 100},
+            {"date": "2024-01-31", "portfolio": 110},
+        ],
+        "snapshot": {
+            "symbols": ["AAPL"],
+            "dates": ["2024-01-30", "2024-01-31"],
+            "prices": [[100], [110]],
+        },
+    }
+    data = ChartData(SimpleNamespace(request=request), {"p": {"id": "run1", "result": result}})
+    assert data.get("3s", window_seconds=60)["p"]["series"] == [60]
+    assert data.get("3s", window_seconds=900)["p"]["series"] == [900]
+    assert data.get("1mo")["p"]["series"] == [result["series"][-1]]
+    assert len(calls) == 3
+
+
+def test_latest_session_excludes_previous_day_tail():
+    index = pd.to_datetime(["2024-01-02T20:59Z", "2024-01-03T14:30Z", "2024-01-03T14:31Z"])
+    frame = pd.DataFrame({"AAPL": [90.0, 100.0, 110.0], "MSFT": 100.0}, index=index)
+    result = chart_payload(
+        frame, snapshot(), "1min", index[-1].to_pydatetime(), window_seconds=86400
+    )
+    assert len(result["series"]) == 2
+    assert result["series"][0]["portfolio"] == 100
+    assert pd.Timestamp(result["window_start"]).date().isoformat() == "2024-01-03"

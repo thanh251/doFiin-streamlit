@@ -185,6 +185,10 @@ starlette==1.10.0
     #   fastapi
     #   streamlit
 streamlit==1.68.0
+    # via
+    #   dofiin-backend (pyproject.toml)
+    #   streamlit-searchbox
+streamlit-searchbox==0.1.24
     # via dofiin-backend (pyproject.toml)
 typing-extensions==4.16.0
     # via

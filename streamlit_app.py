@@ -4,21 +4,23 @@ import os
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from time import monotonic
-from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
 
 from dashboard import views
+from dashboard.asset_search import asset_search
+from dashboard.chart_colors import color_controls
 from dashboard.chart_controls import ChartData
 from dashboard.client import APIClient, APIError, load_portfolios
 from dashboard.refresh import analysis_for
+from dashboard.theme import apply_theme, masthead, sidebar_brand
 from dashboard.transactions import transaction_editor
 
 st.set_page_config(page_title="doFiin · Phân tích danh mục", page_icon="📊", layout="wide")
-st.title("Danh mục đầu tư")
-st.caption("doFiin · Theo dõi, so sánh và quản trị các danh mục trên cùng một dashboard")
+apply_theme()
+masthead()
 
 
 def clear_analysis():
@@ -89,23 +91,13 @@ def draft_quotes(api, instrument_ids):
         st.warning(f"Chưa lấy được giá từ Alpaca: {error}")
 
 
-def portfolio_editor(api, detail=None):
+def portfolio_editor(api, detail=None, *, creating=False):
     profiles = load_portfolios(api)
-    creating = not profiles or st.session_state.get("creating_portfolio", False)
+    creating = creating or not profiles
     label = (
         "Tạo danh mục mới" if creating else "Quản lý danh mục · tỷ trọng, vốn và lịch sử phiên bản"
     )
-    with st.expander(label, expanded=creating):
-        if not creating:
-            names = {p["id"]: p["name"] for p in profiles}
-            managed = st.selectbox(
-                "Danh mục cần chỉnh sửa",
-                list(names),
-                index=list(names).index(detail["id"]),
-                format_func=lambda p: names[p],
-            )
-            if managed != detail["id"]:
-                detail = api.request("GET", f"portfolios/{managed}")
+    with st.container() if creating else st.expander(label):
         version = (
             detail["latest_version"]
             if detail and not creating
@@ -147,32 +139,24 @@ def portfolio_editor(api, detail=None):
                         "name": allocation["symbol"],
                     },
                 )
-            query = st.text_input(
-                "Tìm mã hoặc tên tài sản trên Alpaca",
-                key="asset-search",
-                placeholder="Nhập mã hoặc tên công ty",
-            )
-            if query.strip():
-                try:
-                    page = api.request(
-                        "GET",
-                        "instruments/alpaca?" + urlencode({"query": query.strip(), "limit": 20}),
-                    )
-                    catalog.update({i["id"]: i for i in page["items"]})
-                    st.caption(
-                        f"Đã xác minh IEX: {page['checked_at']} · {len(page['items'])} kết quả"
-                    )
-                    if not page["items"]:
-                        st.info(
-                            "Không tìm thấy tài sản có dữ liệu IEX phù hợp. Hãy thử mã/tên khác."
-                        )
-                    if page["next_offset"] is not None:
-                        st.caption("Còn kết quả khác; nhập mã/tên cụ thể hơn để thu hẹp tìm kiếm.")
-                except APIError as error:
-                    st.warning(f"Không tìm được tài sản từ Alpaca: {error}")
-            else:
-                st.caption("Tìm kiếm trực tiếp trên Alpaca. Không sử dụng danh sách mã mẫu.")
             context = "new" if creating else f"{detail['id']}-{detail['current_version']}"
+            assets_key = f"assets-{context}"
+
+            def add_asset(instrument_id):
+                chosen = list(st.session_state.get(assets_key, list(current)))
+                if instrument_id not in chosen:
+                    if len(chosen) >= 12:
+                        st.warning("Tối đa 12 tài sản trong danh mục.")
+                        return
+                    st.session_state[assets_key] = [*chosen, instrument_id]
+
+            asset_search(
+                api,
+                "Tìm mã hoặc tên tài sản trên Alpaca",
+                f"asset-search-{context}",
+                add_asset,
+                fragment=creating,
+            )
             selected = st.multiselect(
                 "Tài sản trong danh mục",
                 list(catalog),
@@ -193,9 +177,7 @@ def portfolio_editor(api, detail=None):
                 "Chọn tài sản, nhập tỷ trọng và vốn của bạn. Phần chưa phân bổ giữ tiền mặt USD."
             )
         with st.form(f"edit-{context}-{'-'.join(selected)}"):
-            name = st.text_input(
-                "Tên danh mục", value="" if creating else detail["name"] + " · bản sao"
-            )
+            name = st.text_input("Tên danh mục", value="") if creating else detail["name"]
             capital = st.number_input(
                 "Vốn khởi điểm (USD)",
                 min_value=1.0,
@@ -226,16 +208,19 @@ def portfolio_editor(api, detail=None):
                     },
                     disabled=["id", "Mã"],
                 )
-            save = st.form_submit_button(
-                "Lưu phiên bản mới",
-                disabled=creating
-                or not selected
-                or not version["allocations"]
-                or bool(version["transactions"]),
-            )
-            create = st.form_submit_button(
-                "Tạo danh mục mới", disabled=not cash_start and not selected
-            )
+            if creating:
+                save = False
+                create = st.form_submit_button(
+                    "Tạo danh mục mới", type="primary", disabled=not cash_start and not selected
+                )
+            else:
+                create = False
+                save = st.form_submit_button(
+                    "Lưu phiên bản mới",
+                    disabled=not selected
+                    or not version["allocations"]
+                    or bool(version["transactions"]),
+                )
         if version["transactions"]:
             st.info(
                 "Danh mục đang có giao dịch. Ghi mua/bán tại Sổ giao dịch thay vì sửa phân bổ đầu kỳ."
@@ -247,9 +232,10 @@ def portfolio_editor(api, detail=None):
                 "initial_capital": str(capital),
             }
             if create:
-                api.request(
+                created = api.request(
                     "POST", "portfolios", dict(payload, name=name, start_in_cash=cash_start)
                 )
+                st.session_state["new-portfolio-id"] = created["id"]
             else:
                 api.request(
                     "PUT",
@@ -257,56 +243,190 @@ def portfolio_editor(api, detail=None):
                     dict(payload, expected_version=detail["current_version"]),
                 )
             clear_analysis()
-            st.session_state.creating_portfolio = False
             st.session_state["notice"] = (
                 "Đã lưu danh mục từ tài sản xác minh trên Alpaca. Dashboard tự cập nhật."
             )
             st.rerun()
-        if profiles and creating:
-            if st.button("Hủy tạo danh mục"):
-                st.session_state.creating_portfolio = False
-                st.rerun()
+        if creating and st.button("Hủy tạo danh mục"):
+            st.rerun(scope="app")
         if detail and not creating and st.button("Xem lịch sử phiên bản", key="versions"):
             versions = api.request("GET", f"portfolios/{detail['id']}/versions")
             st.dataframe(pd.DataFrame(versions), hide_index=True, width="stretch")
+
+
+@st.dialog("Tạo danh mục mới", width="large")
+def create_portfolio_dialog(api):
+    try:
+        portfolio_editor(api, creating=True)
+    except APIError as error:
+        st.error(str(error))
 
 
 def main():
     if "api" not in st.session_state:
         st.session_state.api = APIClient(os.getenv("DOFIIN_API_URL", "http://127.0.0.1:8000"))
     api = st.session_state.api
+    if new_id := st.session_state.pop("new-portfolio-id", None):
+        st.session_state["management-profile"] = new_id
+        st.session_state["management-search"] = ""
     profiles = load_portfolios(api)
     profiles.sort(key=lambda p: (p.get("profile_role") == "benchmark", p["name"]))
     by_id = {p["id"]: p for p in profiles}
-    if len(profiles) < 2:
-        if profiles and st.button("＋ Tạo danh mục"):
-            st.session_state.creating_portfolio = True
-        detail = api.request("GET", f"portfolios/{profiles[0]['id']}") if profiles else None
+    # Keep analysis filters independently of widgets, which Streamlit cleans up on hidden pages.
+    filter_keys = [
+        "analysis-start",
+        "analysis-end",
+        "analysis-rf",
+        "analysis-short",
+        "analysis-long",
+        "benchmark-profile",
+        "comparison-profiles",
+        "focused-profile",
+    ]
+    saved_filters = st.session_state.setdefault("saved-analysis-filters", {})
+    for key in filter_keys:
+        if key in st.session_state:
+            saved_filters[key] = st.session_state[key]
+        elif key in saved_filters:
+            st.session_state[key] = saved_filters[key]
+    with st.sidebar:
+        compact = st.session_state.get("sidebar-compact", False)
+
+        def toggle_sidebar():
+            st.session_state["sidebar-compact"] = not st.session_state.get("sidebar-compact", False)
+
+        with st.container(key="sidebar-toggle"):
+            st.button(
+                "Mở rộng thanh bên" if compact else "Thu gọn thanh bên",
+                icon=":material/keyboard_double_arrow_right:"
+                if compact
+                else ":material/keyboard_double_arrow_left:",
+                help="Mở rộng thanh bên" if compact else "Thu gọn thanh bên",
+                key="toggle-sidebar",
+                on_click=toggle_sidebar,
+                width="stretch",
+            )
+        sidebar_brand(compact=compact)
+        pages = [
+            ("Quản lý danh mục", ":material/account_balance_wallet:"),
+            ("Hiệu suất", ":material/monitoring:"),
+            ("Rủi ro", ":material/shield:"),
+            ("Tín hiệu", ":material/ssid_chart:"),
+            ("Kiểm thử", ":material/science:"),
+            ("Yếu tố", ":material/donut_small:"),
+        ]
+        page = st.session_state.setdefault(
+            "dashboard-page", "Quản lý danh mục" if len(profiles) < 2 else "Hiệu suất"
+        )
+
+        def navigate(target):
+            st.session_state["dashboard-page"] = target
+
+        with st.container(key="sidebar-navigation"):
+            for index, (label, icon) in enumerate(pages):
+                st.button(
+                    label,
+                    icon=icon,
+                    key=f"nav-{index}",
+                    width="stretch",
+                    type="primary" if page == label else "secondary",
+                    help=label,
+                    on_click=navigate,
+                    args=(label,),
+                )
+        st.divider()
+    st.title(page)
+    st.caption(
+        "Tạo và quản trị các danh mục đầu tư của bạn."
+        if page == "Quản lý danh mục"
+        else "Theo dõi, so sánh và phân tích các danh mục đầu tư."
+    )
+    if notice := st.session_state.pop("notice", None):
+        st.success(notice)
+    if page == "Quản lý danh mục":
+        with st.sidebar, st.container(key="management-filters"):
+            query = st.text_input("Tìm danh mục", key="management-search")
+            matching = [p for p in profiles if query.casefold() in p["name"].casefold()]
+            managed = (
+                st.selectbox(
+                    "Danh mục cần quản lý",
+                    [p["id"] for p in matching],
+                    format_func=lambda p: by_id[p]["name"],
+                    key="management-profile",
+                )
+                if matching
+                else None
+            )
+        if st.button("＋ Tạo danh mục", type="primary"):
+            create_portfolio_dialog(api)
+        if managed:
+            detail = api.request("GET", f"portfolios/{managed}")
+            st.subheader(detail["name"])
+            st.caption(f"Phiên bản {detail['current_version']} · USD")
+        else:
+            detail = None
+            st.info(
+                "Không tìm thấy danh mục. Đổi từ khóa hoặc bấm ＋ Tạo danh mục để bắt đầu."
+                if profiles
+                else "Chưa có danh mục. Bấm ＋ Tạo danh mục để bắt đầu."
+            )
+            return
         portfolio_editor(api, detail)
         if detail:
             transaction_editor(api, detail, clear_analysis)
-        st.info(
-            "Tạo ít nhất hai danh mục để so sánh; chọn một danh mục làm benchmark. Không tự tạo phân bổ mẫu."
-        )
+            with st.expander("Thông tin danh mục"):
+                with st.form(f"metadata-{detail['id']}-{detail['current_version']}"):
+                    name = st.text_input("Tên hiển thị", value=detail["name"])
+                    description = st.text_area("Mô tả", value=detail.get("description") or "")
+                    metadata_saved = st.form_submit_button("Lưu thông tin")
+                if metadata_saved:
+                    api.request(
+                        "PATCH",
+                        f"portfolios/{detail['id']}",
+                        {
+                            "expected_version": detail["current_version"],
+                            "name": name,
+                            "description": description,
+                        },
+                    )
+                    clear_analysis()
+                    st.session_state["notice"] = "Đã cập nhật thông tin danh mục."
+                    st.rerun()
         return
-    with st.sidebar:
+    if len(profiles) < 2:
+        st.info("Tạo ít nhất hai danh mục tại Quản lý danh mục để chọn benchmark và so sánh.")
+        return
+    with st.sidebar, st.container(key="analysis-date-filters"):
         st.header("Bộ lọc phân tích")
         st.caption("Alpaca IEX · USD · Tự cập nhật mỗi 5 giây")
         start = st.date_input(
             "Từ ngày",
+            key="analysis-start",
             value=date.today() - timedelta(days=365),
             min_value=date(2018, 1, 1),
             max_value=date.today(),
         )
         end = st.date_input(
-            "Đến ngày", value=date.today(), min_value=date(2018, 1, 1), max_value=date.today()
+            "Đến ngày",
+            key="analysis-end",
+            value=date.today(),
+            min_value=date(2018, 1, 1),
+            max_value=date.today(),
         )
         with st.expander("Tham số tính toán"):
             rf = st.number_input(
-                "Lãi suất phi rủi ro (%/năm)", min_value=0.0, max_value=20.0, value=2.0
+                "Lãi suất phi rủi ro (%/năm)",
+                min_value=0.0,
+                max_value=20.0,
+                value=2.0,
+                key="analysis-rf",
             )
-            short = st.number_input("MA ngắn (phiên)", min_value=2, max_value=100, value=20)
-            long = st.number_input("MA dài (phiên)", min_value=3, max_value=250, value=50)
+            short = st.number_input(
+                "MA ngắn (phiên)", min_value=2, max_value=100, value=20, key="analysis-short"
+            )
+            long = st.number_input(
+                "MA dài (phiên)", min_value=3, max_value=250, value=50, key="analysis-long"
+            )
         st.caption(
             "Giá và chỉ số cập nhật theo giao dịch IEX. Phiên chưa đóng là số liệu tạm tính. "
             "Lịch sử được đồng bộ tự động mỗi 5 phút; backtest là kiểm thử theo giả định."
@@ -315,61 +435,53 @@ def main():
     benchmark_default = next(
         (i for i, p in enumerate(profiles) if p.get("profile_role") == "benchmark"), 0
     )
-    benchmark_col, create_col = st.columns([3, 1], vertical_alignment="bottom")
-    benchmark = benchmark_col.selectbox(
-        "Mốc so sánh (benchmark)",
-        benchmark_options,
-        index=benchmark_default,
-        format_func=lambda p: by_id[p]["name"],
-        key="benchmark-profile",
-    )
-    if create_col.button("＋ Tạo danh mục"):
-        st.session_state.creating_portfolio = True
-    options = [p for p in by_id if p != benchmark]
-    selection_key = "comparison-profiles"
-    if selection_key not in st.session_state:
-        st.session_state[selection_key] = options[:2]
-    else:
-        valid_selection = [p for p in st.session_state[selection_key] if p in options]
-        if valid_selection != st.session_state[selection_key]:
-            st.session_state[selection_key] = valid_selection
-    comparison_col, focus_col = st.columns([2, 1])
-    selected = comparison_col.multiselect(
-        "Danh mục so sánh",
-        options,
-        format_func=lambda p: by_id[p]["name"],
-        key=selection_key,
-        help="Mặc định chọn 2 danh mục nếu có đủ. Thêm/bớt tùy ý; benchmark được chọn riêng.",
-    )
-    focus = focus_col.selectbox(
-        "Danh mục xem chi tiết",
-        selected or list(by_id),
-        format_func=lambda p: by_id[p]["name"],
-        key="focused-profile",
-    )
-    detail = api.request("GET", f"portfolios/{focus}")
-    portfolio_editor(api, detail)
-    transaction_editor(api, detail, clear_analysis)
-    if notice := st.session_state.pop("notice", None):
-        st.success(notice)
+    with st.sidebar, st.container(key="analysis-portfolio-filters"):
+        benchmark = st.selectbox(
+            "Mốc so sánh (benchmark)",
+            benchmark_options,
+            index=benchmark_default,
+            format_func=lambda p: by_id[p]["name"],
+            key="benchmark-profile",
+        )
+        options = [p for p in by_id if p != benchmark]
+        selection_key = "comparison-profiles"
+        if selection_key not in st.session_state:
+            st.session_state[selection_key] = options[:2]
+        else:
+            valid_selection = [p for p in st.session_state[selection_key] if p in options]
+            if valid_selection != st.session_state[selection_key]:
+                st.session_state[selection_key] = valid_selection
+        selected = st.multiselect(
+            "Danh mục so sánh",
+            options,
+            format_func=lambda p: by_id[p]["name"],
+            key=selection_key,
+            help="Mặc định chọn 2 danh mục nếu có đủ. Thêm/bớt tùy ý; benchmark được chọn riêng.",
+        )
+        focus = st.selectbox(
+            "Danh mục xem chi tiết",
+            selected or list(by_id),
+            format_func=lambda p: by_id[p]["name"],
+            key="focused-profile",
+        )
     if not selected:
         st.info(
             "Chọn một hoặc nhiều danh mục ở trên để so sánh. Bạn có thể tạo danh mục trong phần quản lý."
         )
         return
-    render_dashboard(api, selected, benchmark, focus, start, end, rf / 100, short, long)
+    render_dashboard(api, selected, benchmark, focus, start, end, rf / 100, short, long, page)
 
 
 @st.fragment(run_every="5s")
-def render_dashboard(api, selected, benchmark, focus, start, end, rf, short, long):
+def render_dashboard(api, selected, benchmark, focus, start, end, rf, short, long, page):
     try:
         with st.container():
-            render_analysis(api, selected, benchmark, focus, start, end, rf, short, long)
+            render_analysis(api, selected, benchmark, focus, start, end, rf, short, long, page)
     except APIError as error:
         st.error(str(error))
 
 
-def render_analysis(api, selected, benchmark, focus, start, end, rf, short, long):
+def render_analysis(api, selected, benchmark, focus, start, end, rf, short, long, page):
     details = {
         p: api.request("GET", f"portfolios/{p}") for p in dict.fromkeys([*selected, benchmark])
     }
@@ -458,18 +570,18 @@ def render_analysis(api, selected, benchmark, focus, start, end, rf, short, long
         )
     for warning in metadata["warnings"]:
         st.warning(warning)
-    chart_data = ChartData(api, outputs)
-    tabs = st.tabs(["Danh mục", "Rủi ro", "Tín hiệu", "Kiểm thử", "Yếu tố"])
-    with tabs[0]:
+    color_controls(details, focus, benchmark)
+    chart_data = ChartData(api, {p: {**o, "result": results[p]} for p, o in outputs.items()})
+    if page == "Hiệu suất":
         views.comparison(results, details, benchmark_detail["name"], chart_data)
         views.portfolio(result, detail, chart_data, focus)
         with st.expander("Phương pháp và tải chuỗi phân tích"):
             st.write(metadata["methodology"])
             views.table(result["series"], "analysis-series")
-    with tabs[1]:
+    elif page == "Rủi ro":
         views.compare_risk(results, details, chart_data)
         views.risk(result, chart_data, focus)
-    with tabs[2]:
+    elif page == "Tín hiệu":
         views.table(
             [
                 {"Danh mục": details[p]["name"], "Trạng thái": r["signals"]["current"]}
@@ -478,7 +590,7 @@ def render_analysis(api, selected, benchmark, focus, start, end, rf, short, long
             "signals-comparison",
         )
         views.signals(result)
-    with tabs[3]:
+    elif page == "Kiểm thử":
         st.subheader("Kiểm thử chiến lược trên dữ liệu quá khứ")
         with st.form("backtest"):
             strategy = st.selectbox(
@@ -552,7 +664,7 @@ def render_analysis(api, selected, benchmark, focus, start, end, rf, short, long
                     "Phương án chỉ để xem trước. Để áp dụng, nhập tỷ trọng tại Quản lý danh mục "
                     "và lưu phiên bản mới. Ước lượng cùng mẫu, chưa kiểm định ngoài mẫu."
                 )
-    with tabs[4]:
+    elif page == "Yếu tố":
         views.table(
             [
                 {

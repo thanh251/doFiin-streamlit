@@ -7,14 +7,15 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.alpaca_assets import CatalogUnavailable
 from app.analytics.routes import owned_analysis
+from app.chart_sampling import HISTORY_INTERVALS, SECOND_INTERVALS
 from app.config import get_settings
-from app.dashboard_charts import SecondPrices, chart_payload
+from app.dashboard_charts import SecondPrices, chart_payload, historical_payload
 from app.dashboard_market import DashboardMarket, mark_analysis
 from app.dependencies import DB, CurrentIdentity, get_identity
 from app.errors import fail
@@ -27,7 +28,28 @@ class LiveComparisonInput(BaseModel):
 
 
 class ChartSeriesInput(LiveComparisonInput):
-    interval: Literal["1s", "1min"]
+    interval: Literal[
+        "1s",
+        "3s",
+        "10s",
+        "30s",
+        "60s",
+        "1min",
+        "5min",
+        "15min",
+        "30min",
+        "60min",
+        "1d",
+        "1mo",
+        "1q",
+    ]
+    window_seconds: int | None = Field(default=None, ge=60, le=86400)
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.interval in SECOND_INTERVALS and (self.window_seconds or 900) > 900:
+            raise ValueError("Biểu đồ theo giây hỗ trợ tối đa 15 phút.")
+        return self
 
 
 class AssetQuoteInput(BaseModel):
@@ -79,6 +101,14 @@ def configure_dashboard(app):
         runs = [owned_analysis(db, run_id, identity.user.id) for run_id in data.run_ids]
         if any(run.parameters.get("source") != "alpaca" for run in runs):
             fail(422, "SOURCE_NOT_ALLOWED", "Biểu đồ chỉ sử dụng dữ liệu Alpaca IEX.")
+        if data.interval in HISTORY_INTERVALS:
+            return {
+                "interval": data.interval,
+                "results": [
+                    {"id": str(run.id), **historical_payload(run.result, data.interval)}
+                    for run in runs
+                ],
+            }
         now = datetime.now(UTC)
         end_day = min(run.parameters["end_date"] for run in runs)
         boundary = datetime.fromisoformat(end_day).replace(
@@ -95,7 +125,7 @@ def configure_dashboard(app):
         try:
             frame = (
                 app.state.second_prices.get(symbols, end)
-                if data.interval == "1s"
+                if data.interval in SECOND_INTERVALS
                 else app.state.intraday_prices.get(symbols, end, adjustment="raw")
             )
             return {
@@ -104,7 +134,12 @@ def configure_dashboard(app):
                     {
                         "id": str(run.id),
                         **chart_payload(
-                            frame, run.result["snapshot"], data.interval, end, raw_prices=True
+                            frame,
+                            run.result["snapshot"],
+                            data.interval,
+                            end,
+                            raw_prices=True,
+                            window_seconds=data.window_seconds,
                         ),
                     }
                     for run in runs

@@ -2,12 +2,12 @@
 
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
 
+from dashboard.asset_search import asset_search
 from dashboard.client import APIError
 from dashboard.views import fmt
 
@@ -74,7 +74,7 @@ def execution_reference(api, instrument_id, portfolio_id):
 
 
 def transaction_editor(api, detail, on_saved):
-    with st.expander("Sổ giao dịch · Mua, bán và vị thế hiện tại"):
+    with st.expander("Sổ giao dịch · Mua, bán và vị thế hiện tại", expanded=True):
         st.caption(
             "Ghi nhận giao dịch đã khớp của bạn. Thao tác ở đây không gửi lệnh mua/bán đến sàn."
         )
@@ -85,19 +85,13 @@ def transaction_editor(api, detail, on_saved):
         catalog = st.session_state.setdefault("asset_catalog", {})
         if book:
             catalog.update({i["id"]: i for i in book["instruments"]})
-        query = st.text_input(
-            "Tìm tài sản để mua/bán trên Alpaca", key=f"ledger-search-{detail['id']}"
+
+        def choose_asset(instrument_id):
+            st.session_state[f"trade-asset-{detail['id']}"] = instrument_id
+
+        asset_search(
+            api, "Tìm tài sản để mua/bán trên Alpaca", f"ledger-search-{detail['id']}", choose_asset
         )
-        if query.strip():
-            try:
-                page = api.request(
-                    "GET", "instruments/alpaca?" + urlencode({"query": query.strip(), "limit": 20})
-                )
-                catalog.update({i["id"]: i for i in page["items"]})
-                if not page["items"]:
-                    st.info("Không tìm thấy tài sản phù hợp có dữ liệu Alpaca IEX.")
-            except APIError as error:
-                st.warning(str(error))
         if not catalog:
             st.info("Tìm mã trên Alpaca để ghi giao dịch đầu tiên.")
             return
@@ -109,13 +103,50 @@ def transaction_editor(api, detail, on_saved):
         )
         execution_reference(api, instrument_id, detail["id"])
         today = datetime.now(VN)
+        symbol = catalog[instrument_id]["symbol"]
+        held = Decimal(str(book["shares"].get(symbol, 0))) if book else None
+        can_sell = held is not None and held > 0
+        side_key = f"trade-side-{detail['id']}-{instrument_id}"
+        if not can_sell:
+            st.session_state[side_key] = "BUY"
+        side = st.session_state.setdefault(side_key, "BUY")
+
+        def choose_side(value):
+            st.session_state[side_key] = value
+
+        st.caption("Loại giao dịch")
+        buy_col, sell_col = st.columns(2)
+        buy_col.button(
+            "Mua",
+            icon=":material/add:",
+            width="stretch",
+            type="primary" if side == "BUY" else "secondary",
+            key=f"buy-{detail['id']}",
+            on_click=choose_side,
+            args=("BUY",),
+        )
+        sell_col.button(
+            "Bán",
+            icon=":material/remove:",
+            width="stretch",
+            disabled=not can_sell,
+            type="primary" if side == "SELL" else "secondary",
+            help=f"Chưa nắm giữ {symbol} để bán."
+            if held == 0
+            else "Chưa tải được vị thế để xác nhận quyền bán."
+            if held is None
+            else f"Đang nắm giữ {held} {symbol}.",
+            key=f"sell-{detail['id']}",
+            on_click=choose_side,
+            args=("SELL",),
+        )
+        if held is None:
+            st.caption("Chưa tải được vị thế. Tải lại sổ để kiểm tra số lượng có thể bán.")
+        elif held == 0:
+            st.caption(f"Chưa nắm giữ {symbol}. Chỉ có thể ghi giao dịch mua.")
+        else:
+            st.caption(f"Số lượng đang nắm giữ: {held.normalize()} {symbol}.")
         with st.form(f"trade-{detail['id']}-{detail['current_version']}"):
-            side = st.radio(
-                "Loại giao dịch",
-                ["BUY", "SELL"],
-                format_func={"BUY": "Mua", "SELL": "Bán"}.get,
-                horizontal=True,
-            )
             cols = st.columns(2)
             day = cols[0].date_input(
                 "Ngày khớp lệnh (giờ Việt Nam)",

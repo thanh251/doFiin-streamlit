@@ -9,6 +9,7 @@ import pandas as pd
 import requests
 
 from app.analytics.engine import finite
+from app.chart_sampling import SECOND_INTERVALS, sample_rows
 from app.ledger import value_model
 
 
@@ -93,20 +94,25 @@ class SecondPrices:
         return frame.loc[frame.index <= pd.Timestamp(now)]
 
 
-def chart_payload(frame, snapshot, interval, now, raw_prices=False):
+def chart_payload(frame, snapshot, interval, now, raw_prices=False, window_seconds=None):
     frame = frame.sort_index().loc[frame.index <= pd.Timestamp(now)].copy()
-    seconds = 900 if interval == "1s" else 86400
+    is_seconds = interval in SECOND_INTERVALS
+    seconds = window_seconds or (900 if is_seconds else 86400)
     anchor = (
         min(pd.Timestamp(now), frame.index[-1])
-        if not frame.empty and interval == "1min"
+        if not frame.empty and not is_seconds
         else pd.Timestamp(now)
     )
     frame = frame.loc[frame.index >= anchor - pd.Timedelta(seconds=seconds)]
+    if not is_seconds and window_seconds == 86400:
+        # "Latest session" excludes the tail of the previous trading day.
+        session_day = anchor.tz_convert("America/New_York").date()
+        frame = frame.loc[frame.index.tz_convert("America/New_York").date == session_day]
     if snapshot.get("dates"):
         frame = frame.loc[frame.index >= pd.Timestamp(snapshot["dates"][0], tz="UTC")]
     if frame.empty:
         raise ValueError("Không có dữ liệu Alpaca trong cửa sổ đã chọn.")
-    if interval == "1min":
+    if not is_seconds:
         frame = frame.reindex(pd.date_range(frame.index[0], frame.index[-1], freq="min"))
     relevant = set(snapshot["symbols"]) | set(snapshot["benchmark_weights"])
     for key in ("ledger_model", "benchmark_ledger_model"):
@@ -115,7 +121,7 @@ def chart_payload(frame, snapshot, interval, now, raw_prices=False):
         relevant.update(t["symbol"] for t in model.get("transactions", []))
     frame = frame.loc[:, [s for s in frame if s in relevant]]
     raw = frame.copy()
-    if (interval == "1s" or raw_prices) and not snapshot.get("ledger_model"):
+    if (is_seconds or raw_prices) and not snapshot.get("ledger_model"):
         references = snapshot.get("live_reference", {})
         for symbol in frame:
             if symbol not in references:
@@ -160,13 +166,13 @@ def chart_payload(frame, snapshot, interval, now, raw_prices=False):
     p, b = p / p.iloc[0] * 100, b / b.iloc[0] * 100
     pdd, bdd = p / p.cummax() - 1, b / b.cummax() - 1
     as_of = valid[valid].index[-1]
-    return {
+    payload = {
         "source": "alpaca",
         "feed": "iex",
         "interval": interval,
         "window_start": frame.index[0].isoformat(),
         "as_of": as_of.isoformat(),
-        "stale": (pd.Timestamp(now) - as_of).total_seconds() > (120 if interval == "1s" else 300),
+        "stale": (pd.Timestamp(now) - as_of).total_seconds() > (120 if is_seconds else 300),
         "series": [
             {
                 "date": day.isoformat(),
@@ -185,12 +191,53 @@ def chart_payload(frame, snapshot, interval, now, raw_prices=False):
         ],
         "warnings": [
             "Giây không có giao dịch mới giữ giá đã biết tối đa 60 giây; phần thiếu để trống."
-            if interval == "1s"
+            if is_seconds
             else (
                 "Giá đóng cửa phút raw; định giá theo số lượng và tiền mặt tại từng thời điểm."
                 if snapshot.get("ledger_model")
                 else "Giá đóng cửa phút điều chỉnh; phần thiếu để trống."
             ),
             "Biểu đồ chuẩn hóa 100 ở đầu cửa sổ; các thẻ chỉ số vẫn dùng kỳ phân tích ngày.",
+        ],
+    }
+
+    # Value every source observation first: trades/cash flows inside a larger
+    # bucket must still affect the closing value. Then sample whole rows.
+    payload["series"] = sample_rows(payload["series"], interval)
+    if len(payload["series"]) < 2:
+        raise ValueError("Chưa đủ hai mốc thời gian; hãy tăng khoảng xem hoặc giảm độ chi tiết.")
+    assets = payload["assets"]
+    payload["assets"] = [
+        point
+        for symbol in dict.fromkeys(row["symbol"] for row in assets)
+        for point in sample_rows([row for row in assets if row["symbol"] == symbol], interval)
+    ]
+    payload["window_seconds"] = seconds
+    return payload
+
+
+def historical_payload(result, interval):
+    """Expose only chart data, leaving private analysis snapshots on the server."""
+    snapshot = result["snapshot"]
+    assets = [
+        point
+        for i, symbol in enumerate(snapshot["symbols"])
+        for point in sample_rows(
+            [
+                {"date": day, "symbol": symbol, "price": finite(prices[i])}
+                for day, prices in zip(snapshot["dates"], snapshot["prices"], strict=True)
+            ],
+            interval,
+        )
+    ]
+    return {
+        "source": "alpaca",
+        "feed": "iex",
+        "interval": interval,
+        "series": sample_rows(result["series"], interval),
+        "assets": assets,
+        "stale": False,
+        "warnings": [
+            "Giá tài sản dùng giá lịch sử của kỳ phân tích; kỳ hiện tại có thể chưa kết thúc."
         ],
     }

@@ -5,9 +5,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from dashboard.chart_controls import chart_control
+from app.chart_sampling import sample_rows
+from dashboard.chart_colors import color_for
+from dashboard.chart_controls import chart_control, time_controls
+from dashboard.theme import PALETTE
 
-PALETTE = ["#14b8a6", "#64748b", "#6366f1", "#f59e0b", "#ec4899"]
 LABELS = {
     "portfolio": "Danh mục",
     "benchmark": "Benchmark",
@@ -66,15 +68,24 @@ def chart(fig, key):
         height=350,
         margin=dict(l=12, r=12, t=25, b=12),
         legend=dict(orientation="h", y=1.13, title=None),
-        font=dict(family="sans-serif"),
+        font=dict(family="geist, sans-serif", color="#64748b", size=12),
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        hovermode="closest",
+        hoverlabel=dict(bgcolor="#142337", font_color="#ffffff"),
         colorway=PALETTE,
     )
+    fig.update_xaxes(showgrid=False, zeroline=False, linecolor="#e2e8f0")
+    fig.update_yaxes(gridcolor="#edf0f4", zeroline=False, tickfont=dict(size=11))
     st.plotly_chart(fig, width="stretch", key=key)
 
 
 def line(rows, fields, key, percent=False, title=None):
     if title:
         st.subheader(title)
+    if key not in {"growth", "drawdown"}:
+        interval, _ = time_controls(key, "Thời gian biểu đồ", history_only=True)
+        rows = sample_rows(rows, interval)
     frame = pd.DataFrame(rows)
     if frame.empty or "date" not in frame:
         st.info("Chưa có dữ liệu cho biểu đồ này.")
@@ -91,6 +102,20 @@ def line(rows, fields, key, percent=False, title=None):
         color_discrete_sequence=PALETTE,
         labels={"date": "", "value": ""},
     )
+    primary = st.session_state.get("active-chart-portfolio")
+    benchmark = st.session_state.get("active-chart-benchmark")
+    for trace in fig.data:
+        if (
+            trace.name in {LABELS[f] for f in ("portfolio", "drawdown", "volatility", "strategy")}
+            and primary
+        ):
+            trace.line.color = color_for(primary)
+        elif (
+            trace.name
+            in {LABELS[f] for f in ("benchmark", "benchmark_drawdown", "benchmark_volatility")}
+            and benchmark
+        ):
+            trace.line.color = color_for(benchmark)
     fig.update_traces(connectgaps=False)
     if percent:
         fig.update_yaxes(tickformat=".1%")
@@ -201,9 +226,7 @@ def portfolio(result, detail, chart_data=None, portfolio_id=None):
 
 def asset_price_chart(chart_data, portfolio_id):
     st.subheader("Giá tài sản")
-    selected = chart_control(
-        chart_data, "asset-price", "Độ chi tiết giá tài sản", ("1min", "1s"), [portfolio_id]
-    )
+    selected = chart_control(chart_data, "asset-price", "Thời gian giá tài sản", [portfolio_id])
     rows = (selected or {}).get(portfolio_id, {}).get("assets", [])
     if not rows:
         st.info("Chưa có dữ liệu giá tài sản ở độ chi tiết đã chọn.")
@@ -426,11 +449,12 @@ def comparison(results, details, benchmark_name, chart_data=None):
         else None
     )
     chart_series = None if selected is None else {p: item["series"] for p, item in selected.items()}
-    rows, curves = [], {}
+    rows, curves, colors = [], {}, {}
     names = [details[p]["name"] for p in results]
     for i, (portfolio_id, result) in enumerate(results.items()):
         name = details[portfolio_id]["name"]
         label = name if names.count(name) == 1 else f"{name} ({i + 1})"
+        colors[label] = color_for(portfolio_id)
         metrics = result["metrics"]
         rows.append(
             {
@@ -462,7 +486,9 @@ def comparison(results, details, benchmark_name, chart_data=None):
         st.info("Chưa có dữ liệu cho độ chi tiết đã chọn.")
         return
     first = pd.DataFrame(first_points).set_index("date")
-    curves[f"Benchmark · {benchmark_name}"] = first["benchmark"]
+    benchmark_label = f"Benchmark · {benchmark_name}"
+    curves[benchmark_label] = first["benchmark"]
+    colors[benchmark_label] = color_for(st.session_state.get("active-chart-benchmark", "benchmark"))
     table(rows, "portfolio-comparison")
     aligned = pd.concat(curves, axis=1, join="inner")
     shared = aligned.dropna()
@@ -477,7 +503,7 @@ def comparison(results, details, benchmark_name, chart_data=None):
         fig = px.line(
             aligned,
             labels={"date": "", "value": "Giá trị chuẩn hóa (100)"},
-            color_discrete_sequence=PALETTE,
+            color_discrete_map=colors,
         )
         fig.update_traces(connectgaps=False)
         chart(fig, "comparison-growth")
@@ -497,13 +523,17 @@ def compare_risk(results, details, chart_data=None):
         else None
     )
     chart_series = None if selected is None else {p: item["series"] for p, item in selected.items()}
-    frames = []
-    for p, result in results.items():
+    frames, colors = [], {}
+    names = [details[p]["name"] for p in results]
+    for i, (p, result) in enumerate(results.items()):
         points = result["series"] if chart_series is None else chart_series.get(p, [])
         if not points:
             continue
         frame = pd.DataFrame(points)[["date", "drawdown"]]
-        frame["Danh mục"] = details[p]["name"]
+        name = details[p]["name"]
+        label = name if names.count(name) == 1 else f"{name} ({i + 1})"
+        frame["Danh mục"] = label
+        colors[label] = color_for(p)
         frames.append(frame)
     if not frames:
         st.info("Chưa có dữ liệu drawdown ở độ chi tiết đã chọn.")
@@ -515,7 +545,7 @@ def compare_risk(results, details, chart_data=None):
         y="drawdown",
         color="Danh mục",
         labels={"date": "", "drawdown": "Sụt giảm từ đỉnh"},
-        color_discrete_sequence=PALETTE,
+        color_discrete_map=colors,
     )
     fig.update_yaxes(tickformat=".1%")
     fig.update_traces(connectgaps=False)

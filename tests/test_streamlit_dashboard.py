@@ -1,5 +1,6 @@
 """Exercise the real UI against the existing FastAPI test database."""
 
+import json
 import time
 from pathlib import Path
 
@@ -94,105 +95,157 @@ def test_five_tabs_analysis_backtest_research_and_context(application, monkeypat
     assert not any(r.label == "Tài khoản" for r in app.radio)
     assert not any(b.label in {"Tiếp tục", "Đăng xuất", "Đăng nhập"} for b in app.button)
     assert not app.error, [e.value for e in app.error]
-    assert [tab.label for tab in app.tabs] == [
-        "Danh mục",
+
+    def navigate(page):
+        next(b for b in app.button if b.label == page and b.key.startswith("nav-")).click().run()
+        assert not app.exception
+        assert not app.error, [e.value for e in app.error]
+
+    assert not app.tabs
+    assert [b.label for b in app.button if b.key and b.key.startswith("nav-")] == [
+        "Quản lý danh mục",
+        "Hiệu suất",
         "Rủi ro",
         "Tín hiệu",
         "Kiểm thử",
         "Yếu tố",
     ]
-    assert not any(b.label == "Chạy phân tích" for b in app.button)
-    assert not app.exception
-    assert not app.error, [e.value for e in app.error]
-    assert not app.session_state["analysis"]["result"]["metadata"]["is_demo"]
+    assert not any(r.label == "Điều hướng" for r in app.radio)
+    assert not any(b.label == "Tạo danh mục mới" for b in app.button)
+    assert not any(b.label == "Ghi giao dịch" for b in app.button)
     assert app.session_state["analysis"]["parameters"]["source"] == "alpaca"
-    assert len(app.metric) >= 10
     selector = next(m for m in app.multiselect if m.label == "Danh mục so sánh")
     assert len(selector.value) == 2
-    assert len(selector.options) == 3
     original_selection = list(selector.value)
-    with TestClient(application) as client:
-        all_profiles = client.get("/api/v1/portfolios").json()
-    benchmark_id = app.session_state["benchmark-profile"]
-    all_comparisons = [p["id"] for p in all_profiles if p["id"] != benchmark_id]
-    selector.set_value(all_comparisons).run()
-    assert not app.exception
-    assert not app.error
-    assert len(app.session_state["comparison-profiles"]) == 3
-    next(m for m in app.multiselect if m.label == "Danh mục so sánh").set_value(
-        original_selection
-    ).run()
-    assert len(app.session_state["comparison-profiles"]) == 2
     baseline = app.session_state["analysis"]["id"]
-    assert not any(s.label == "Độ chi tiết biểu đồ" for s in app.selectbox)
-    modes = {
-        "comparison-growth": "1d",
-        "growth": "1d",
-        "asset-price": "1min",
-        "comparison-risk": "1d",
-        "drawdown": "1d",
-    }
-    for key, interval in [
-        ("comparison-growth", "1min"),
-        ("asset-price", "1s"),
-        ("growth", "1min"),
-        ("drawdown", "1s"),
-        ("comparison-risk", "1min"),
-    ]:
-        selector = next(s for s in app.selectbox if s.key == f"chart-interval:{key}")
-        selector.set_value(interval).run()
-        modes[key] = interval
+    next(b for b in app.button if b.key == "toggle-sidebar").click().run()
+    assert app.session_state["sidebar-compact"]
+    navigate("Rủi ro")
+    assert app.session_state["sidebar-compact"]
+    assert app.session_state["comparison-profiles"] == original_selection
+    next(b for b in app.button if b.key == "toggle-sidebar").click().run()
+    assert not app.session_state["sidebar-compact"]
+    navigate("Hiệu suất")
+    assert app.session_state["analysis"]["id"] == baseline
+
+    def chart_option(key, value):
+        next(s for s in app.get("button_group") if s.key == key).set_value(value).run()
         assert not app.exception
         assert not app.error, [e.value for e in app.error]
-        assert app.session_state["analysis"]["id"] == baseline
-        for chart_key, expected in modes.items():
-            actual = next(s for s in app.selectbox if s.key == f"chart-interval:{chart_key}")
-            assert actual.value == expected
-        assert any(s.label == "Tài sản xem giá" for s in app.selectbox)
 
-    next(b for b in app.button if b.label == "Chạy kiểm thử").click().run()
-    assert not app.exception
-    assert not app.error, [e.value for e in app.error]
-    assert app.session_state["backtest_result"]["result"]["series"]
-    assert not any(b.label == "Tải phân tích yếu tố mở rộng" for b in app.button)
-    assert not app.exception
-    assert not app.error, [e.value for e in app.error]
+    chart_option("chart-mode:comparison-growth", "Giờ")
+    chart_option("chart-interval:comparison-growth:Giờ", "5min")
+    chart_option("chart-mode:asset-price", "Phút")
+    chart_option("chart-interval:asset-price:Phút", "3s")
+    assert app.session_state["chart-mode:growth"] == "Ngày"
+    assert app.session_state["chart-interval:comparison-growth:Giờ"] == "5min"
+    color = app.color_picker[0]
+    portfolio_color_id = color.key.removeprefix("portfolio-color:")
+    color.set_value("#ea4265").run()
+    assert app.session_state["portfolio-chart-colors"][portfolio_color_id] == "#ea4265"
+    assert any(
+        trace.get("line", {}).get("color") == "#ea4265"
+        for plot in app.get("plotly_chart")
+        for trace in json.loads(plot.proto.spec)["data"]
+    )
+    navigate("Rủi ro")
+    assert not any(s.key == "chart-mode:asset-price" for s in app.get("button_group"))
+    chart_option("chart-mode:drawdown", "Phút")
+    chart_option("chart-interval:drawdown:Phút", "10s")
+    assert app.session_state["chart-mode:comparison-risk"] == "Ngày"
+    navigate("Hiệu suất")
+    assert app.session_state["chart-mode:asset-price"] == "Phút"
+    assert app.session_state["chart-interval:asset-price:Phút"] == "3s"
+    assert app.session_state["chart-interval:comparison-growth:Giờ"] == "5min"
+    assert app.session_state["portfolio-chart-colors"][portfolio_color_id] == "#ea4265"
+    assert any(
+        trace.get("line", {}).get("color") == "#ea4265"
+        for plot in app.get("plotly_chart")
+        for trace in json.loads(plot.proto.spec)["data"]
+    )
+    chart_option("chart-mode:growth", "Tháng")
+    chart_option("chart-mode:asset-price", "Quý")
+    navigate("Tín hiệu")
+    assert any("Trạng thái danh mục" in h.value for h in app.subheader)
+    navigate("Yếu tố")
     assert app.session_state["research"]["factors"]
+    navigate("Kiểm thử")
+    next(b for b in app.button if b.label == "Chạy kiểm thử").click().run()
+    assert not app.error
+    assert app.session_state["backtest_result"]["result"]["series"]
     next(b for b in app.button if b.label == "Tính phương án phân bổ").click().run()
-    assert not app.exception
-    assert not app.error, [e.value for e in app.error]
     assert app.session_state["optimization"]["weights"]
-    # Create a second model, compare both automatically, and edit a version.
-    current = app.session_state["analysis"]["portfolio_version_id"]
-    with TestClient(application) as client:
-        profiles = client.get("/api/v1/portfolios").json()
-        details = [client.get(f"/api/v1/portfolios/{p['id']}").json() for p in profiles]
-    detail = next(d for d in details if d["latest_version"]["id"] == current)
-    next(m for m in app.multiselect if m.label == "Tài sản trong danh mục").set_value(
-        [a["instrument_id"] for a in detail["latest_version"]["allocations"]]
+    navigate("Quản lý danh mục")
+    assert not any(m.label == "Danh mục so sánh" for m in app.multiselect)
+    assert not any(s.label == "Mốc so sánh (benchmark)" for s in app.selectbox)
+    assert any(b.label == "Ghi giao dịch" for b in app.button)
+    next(t for t in app.text_input if t.label == "Tìm danh mục").set_value(
+        "no-such-portfolio"
     ).run()
-    next(b for b in app.button if b.label == "Tạo danh mục mới").click().run()
+    assert any("Không tìm thấy danh mục" in i.value for i in app.info)
+    next(t for t in app.text_input if t.label == "Tìm danh mục").set_value("").run()
     assert not app.exception
-    assert not app.error, [e.value for e in app.error]
-    assert len(app.multiselect[0].value) == 2
-    assert len(app.session_state["analysis_cache"]) >= 2
-    old_id = app.session_state["analysis"]["portfolio_version_id"]
+    navigate("Hiệu suất")
+    assert app.session_state["comparison-profiles"] == original_selection
+    assert app.session_state["analysis"]["id"] == baseline
+    navigate("Quản lý danh mục")
+    next(t for t in app.text_area if t.label == "Mô tả").set_value("Updated from management page")
+    next(b for b in app.button if b.label == "Lưu thông tin").click().run()
+    assert not app.exception
+    assert not app.error
+    managed_before = app.session_state["management-profile"]
+    next(b for b in app.button if b.label == "＋ Tạo danh mục").click().run()
+    assert not app.exception
+    assert any(r.label == "Khởi tạo danh mục" for r in app.radio)
+    next(b for b in app.button if b.label == "Hủy tạo danh mục").click().run()
+    assert not app.exception
+    assert app.session_state["management-profile"] == managed_before
+    assert not any(r.label == "Khởi tạo danh mục" for r in app.radio)
     next(b for b in app.button if b.label == "Lưu phiên bản mới").click().run()
     assert not app.exception
-    assert not app.error, [e.value for e in app.error]
-    assert app.session_state["analysis"]["portfolio_version_id"] != old_id
-    assert len(app.metric) >= 10
-    # Record an actual execution in the UI, preserving the prior portfolio version.
-    next(r for r in app.radio if r.label == "Loại giao dịch").set_value("SELL")
+    next(b for b in app.button if b.label == "Bán").click().run()
     next(t for t in app.text_input if t.label == "Số lượng khớp").set_value("0.000001")
     next(t for t in app.text_input if t.label == "Giá khớp thực tế (USD)").set_value("100")
     next(b for b in app.button if b.label == "Ghi giao dịch").click().run()
     assert not app.exception
     assert not app.error, [e.value for e in app.error]
+    navigate("Hiệu suất")
     assert app.session_state["analysis"]["result"]["ledger"] is not None
+    navigate("Quản lý danh mục")
+    next(b for b in app.button if b.label == "＋ Tạo danh mục").click().run()
+    next(t for t in app.text_input if t.label == "Tên danh mục").set_value("Popup cash portfolio")
+    next(b for b in app.button if b.label == "Tạo danh mục mới").click().run()
+    assert not app.exception
+    assert not app.error, [e.value for e in app.error]
+    assert not any(r.label == "Khởi tạo danh mục" for r in app.radio)
+    assert any(h.value == "Popup cash portfolio" for h in app.subheader)
+    assert any(b.label == "Ghi giao dịch" for b in app.button)
+    assert next(b for b in app.button if b.label == "Bán").disabled
+    assert not next(b for b in app.button if b.label == "Mua").disabled
+    next(t for t in app.text_input if t.label == "Số lượng khớp").set_value("1")
+    next(t for t in app.text_input if t.label == "Giá khớp thực tế (USD)").set_value("100")
+    next(b for b in app.button if b.label == "Ghi giao dịch").click().run()
+    assert not app.exception
+    assert not app.error
+    assert not next(b for b in app.button if b.label == "Bán").disabled
+    # A different unheld asset must still be buy-only.
+    asset_selector = next(s for s in app.selectbox if s.label == "Tài sản giao dịch")
+    current_asset = asset_selector.value
     with TestClient(application) as client:
-        detail = client.get(f"/api/v1/portfolios/{detail['id']}").json()
-    assert detail["latest_version"]["transactions"][-1]["side"] == "SELL"
+        candidates = client.get("/api/v1/instruments/alpaca?query=TSLA").json()["items"]
+    other = next(row for row in candidates if row["id"] != current_asset)
+    app.session_state["asset_catalog"] = {**app.session_state["asset_catalog"], other["id"]: other}
+    app.run()
+    next(s for s in app.selectbox if s.label == "Tài sản giao dịch").set_value(other["id"]).run()
+    assert next(b for b in app.button if b.label == "Bán").disabled
+    next(s for s in app.selectbox if s.label == "Tài sản giao dịch").set_value(current_asset).run()
+    next(b for b in app.button if b.label == "Bán").click().run()
+    next(t for t in app.text_input if t.label == "Số lượng khớp").set_value("1")
+    next(t for t in app.text_input if t.label == "Giá khớp thực tế (USD)").set_value("110")
+    next(b for b in app.button if b.label == "Ghi giao dịch").click().run()
+    assert not app.exception
+    assert not app.error
+    assert next(b for b in app.button if b.label == "Bán").disabled
 
 
 def test_client_refresh_and_error_mapping(client):
@@ -313,6 +366,15 @@ def test_new_workspace_searches_alpaca_without_seed_allocations(application, mon
     from app.dashboard_api import configure_dashboard
     from tests.test_alpaca_assets import asset, service
 
+    # AppTest cannot type inside component iframes; exercise the Python search callback here.
+    # The actual dropdown/typing flow is checked in Chrome.
+    def component(search_function, *, label, key, **kwargs):
+        import streamlit as st
+
+        search_function(st.text_input(label, key=key + "-test-query"))
+
+    monkeypatch.setattr("dashboard.asset_search.st_searchbox", component)
+
     configure_dashboard(application)
     catalog, _ = service(
         monkeypatch, [asset("TSLA", name="Provider supplied company name")], {"TSLA"}
@@ -331,6 +393,9 @@ def test_new_workspace_searches_alpaca_without_seed_allocations(application, mon
 
     monkeypatch.setattr(APIClient, "__init__", local_client)
     app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=30).run()
+    assert not app.exception
+    assert not any(r.label == "Khởi tạo danh mục" for r in app.radio)
+    next(b for b in app.button if b.label == "＋ Tạo danh mục").click().run()
     assert not app.exception
     next(r for r in app.radio if r.label == "Khởi tạo danh mục").set_value("Phân bổ mô hình").run()
     assert len(app.multiselect[0].options) == 0

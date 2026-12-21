@@ -119,3 +119,41 @@ Danh mục mô hình cũ được giữ lại với các vị thế đầu kỳ 
 API: `GET /api/v1/portfolios/{id}/ledger`, `POST .../transactions/preview`, `PUT .../transactions` với `expected_version`. Trường `executed_at` xác định thời điểm áp dụng, `date` là ngày tương ứng tại New York. Giá thiếu được để trống, không tạo dữ liệu demo thay thế.
 
 Phần so sánh mặc định chọn 2 danh mục nếu có đủ, benchmark chọn riêng. Có thể thêm/bớt mọi danh mục đã tạo, không giới hạn số danh mục ở giao diện/API; lựa chọn được giữ trong phiên khi tạo thêm danh mục. Giới hạn nguồn Alpaca (như số mã WebSocket) vẫn áp dụng.
+
+## Thiết kế giao diện
+
+Giao diện tham khảo bố cục investor của doFiin 2.0: nền trắng, thanh bên xám nhạt, chữ xanh đậm và tab chọn màu vàng kem. Bản này vẫn dùng Streamlit + FastAPI, giữ năm tab và các điều khiển danh mục/sổ giao dịch đang có. Style nằm tại `dashboard/theme.py` và `dashboard/assets/dashboard.css`; màu biểu đồ dùng chung một palette. Các trạng thái live/thiếu dữ liệu vẫn lấy từ backend.
+
+Font Geist và Space Grotesk được đóng gói local (có subset tiếng Việt), không gọi dịch vụ font bên ngoài. Giấy phép font đi kèm trong `dashboard/assets/fonts/`. Bố cục có điều chỉnh cho màn hình hẹp và giữ focus bàn phím.
+
+## Điều hướng và quản lý danh mục
+
+Sidebar có sáu trang: **Quản lý danh mục / Hiệu suất / Rủi ro / Tín hiệu / Kiểm thử / Yếu tố**. Không còn hàng tab phân tích nằm ngang. Trang quản lý có tìm kiếm/chọn danh mục trong sidebar; nội dung chính chứa tạo/chỉnh phân bổ đầu kỳ, sổ giao dịch và sửa tên/mô tả, xem phiên bản. Các thao tác quản lý không xuất hiện trên trang phân tích.
+
+Năm trang phân tích dùng chung bộ lọc tại sidebar: khoảng thời gian, benchmark, các danh mục so sánh, danh mục xem chi tiết và tham số nâng cao. Lựa chọn được giữ khi chuyển trang, kể cả đi qua trang quản lý. Mỗi trang chỉ dựng biểu đồ/chức năng của chính nó; các trang Hiệu suất/Rủi ro/Tín hiệu/Yếu tố tự cập nhật theo nhịp giá, Kiểm thử giữ thao tác chạy theo giả định. Workspace mới mở trang quản lý để tạo danh mục trước.
+
+Nút **＋ Tạo danh mục** mở popup ngay trên trang quản lý (cả khi workspace trống). Tạo thành công đóng popup và chọn danh mục vừa tạo; Hủy hoặc nút đóng không tạo danh mục hay chuyển trang. Biểu mẫu tạo không hiển thị cố định trên trang.
+
+## Tìm mã tài sản
+
+Các ô tìm mã trong tạo/chỉnh danh mục và sổ giao dịch dùng dropdown autocomplete: gõ mã hoặc tên công ty, chờ gợi ý từ Alpaca rồi chọn kết quả. Không cần Apply/Enter để bắt đầu tìm. Trong popup tạo danh mục, mã được chọn tự thêm vào danh sách tài sản; trong sổ giao dịch, mã được chọn tự đặt làm tài sản giao dịch. Không có kết quả hoặc lỗi nguồn được hiển thị ngay dưới ô tìm kiếm.
+
+Autocomplete dùng [streamlit-searchbox](https://github.com/m-wrzr/streamlit-searchbox), trễ 350 ms sau khi gõ để giảm số lần gọi; mỗi lượt hiển thị tối đa 20 kết quả. Tra cứu và API key ở backend, frontend chỉ nhận nhãn/mã định danh tài sản.
+
+Nút **Bán** chỉ bật khi danh mục đang giữ số lượng dương của đúng mã được chọn. Chưa mua mã đó, đã bán hết hoặc chưa tải được vị thế thì nút Bán bị khóa và giao diện chuyển về Mua. Backend vẫn kiểm tra toàn bộ trình tự giao dịch để ngăn bán vượt số lượng.
+
+Sidebar có nút **Thu gọn thanh bên / Mở rộng thanh bên**. Chế độ thu gọn giữ thanh icon 76px ở mép trái, ẩn tên mục và bộ lọc; vẫn chuyển trang bằng icon, tên trang hiển thị khi rê chuột. Mở rộng hiện lại bộ lọc và giữ nguyên lựa chọn. Trạng thái gọn/mở rộng được giữ khi chuyển trang trong phiên.
+
+
+## Thời gian và màu biểu đồ
+
+Mỗi biểu đồ có bộ chọn và trạng thái riêng, được giữ khi chuyển trang trong cùng phiên:
+
+- Phút: mỗi điểm 1s, 3s, 10s, 30s hoặc 60s; khoảng xem 1/5/15 phút gần nhất.
+- Giờ: mỗi điểm 1p, 5p, 15p, 30p hoặc 60p; khoảng xem 1 giờ, 4 giờ hoặc phiên gần nhất.
+- Ngày, Tháng, Quý: lấy quan sát thực cuối mỗi kỳ trong khoảng phân tích chung. Kỳ hiện tại có thể chưa hoàn thành; không tạo timestamp tương lai.
+- Giá tài sản, hiệu suất, so sánh hiệu suất và drawdown hỗ trợ đầy đủ. Chuỗi MA, beta, biến động, yếu tố và kiểm thử chỉ đổi cách hiển thị ngày/tháng/quý; cửa sổ tính toán vẫn theo phiên gốc.
+
+Định giá danh mục thực hiện trên chuỗi gốc trước khi lấy mẫu, giữ tác động của các giao dịch nằm giữa hai mốc. Drawdown lấy từ đỉnh của chuỗi gốc, không bỏ qua đỉnh chỉ vì đổi độ chi tiết. Các điểm thiếu vẫn để trống. Chuỗi ngày/tháng/quý lấy từ snapshot Alpaca đã lưu và điểm chỉ số tạm tính mới nhất; giá tài sản theo ngày là lịch sử snapshot. Tốc độ cập nhật giao diện vẫn 5 giây, độc lập với độ chi tiết 1 giây.
+
+Mở **Màu danh mục** trên trang phân tích để chọn màu bằng color picker. Màu gắn với ID danh mục (kể cả benchmark), áp dụng nhất quán cho đường danh mục ở hiệu suất, rủi ro và các biểu đồ chi tiết, giữ khi đổi trang hoặc đổi thứ tự so sánh. Tùy chọn này thuộc phiên Streamlit hiện tại; chưa lưu vào hồ sơ danh mục trong DB.

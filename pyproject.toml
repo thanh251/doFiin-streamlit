@@ -27,10 +27,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "httpx>=0.28,<1", "ruff>=0.9,<1"]
-dashboard = ["streamlit>=1.64,<2", "plotly>=6,<7", "httpx>=0.28,<1"]
+dashboard = ["streamlit>=1.64,<2", "plotly>=6,<7", "httpx>=0.28,<1", "streamlit-searchbox==0.1.24"]
 
 [tool.setuptools.packages.find]
 include = ["app*", "dashboard*"]
+
+[tool.setuptools.package-data]
+dashboard = ["assets/*.css", "assets/fonts/*.woff2", "assets/fonts/*-LICENSE.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
