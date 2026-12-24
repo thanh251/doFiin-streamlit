@@ -1,155 +1,228 @@
-# doFiin · Streamlit + FastAPI
+# doFiin · Dashboard danh mục đầu tư
 
-Dashboard phân tích danh mục với 5 tab cố định: **Danh mục / Rủi ro / Tín hiệu / Kiểm thử / Yếu tố**. Giao diện mới không dùng React, Node.js, Studio hoặc tùy biến bố cục.
+Dashboard Streamlit + FastAPI để quản lý nhiều danh mục cổ phiếu Mỹ, ghi nhận giao dịch mua/bán và so sánh hiệu suất, rủi ro, tín hiệu, chiến lược và yếu tố thị trường. Giá được lấy từ Alpaca IEX; giao diện và các chỉ số phù hợp tự cập nhật mỗi 5 giây khi có dữ liệu mới.
 
-## Chạy dashboard
+Bản dashboard local mở trực tiếp, không cần đăng nhập. Các phiên trình duyệt dùng chung một workspace lưu trong database; đây không phải dịch vụ nhiều người dùng có phân quyền hay ứng dụng gửi lệnh đến môi giới.
 
-Cần Python 3.12+ (đã kiểm tra trên Python 3.12).
+## Mục lục
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-dashboard.lock
-python run_dashboard.py
-```
+- [Chức năng](#chức-năng)
+- [Công nghệ và yêu cầu](#công-nghệ-và-yêu-cầu)
+- [Chạy local](#chạy-local)
+- [Quy trình sử dụng](#quy-trình-sử-dụng)
+- [Dữ liệu và thời gian biểu đồ](#dữ-liệu-và-thời-gian-biểu-đồ)
+- [Kiến trúc](#kiến-trúc)
+- [Cấu hình](#cấu-hình)
+- [Kiểm thử](#kiểm-thử)
+- [Phương pháp và giới hạn](#phương-pháp-và-giới-hạn)
+- [Xử lý sự cố](#xử-lý-sự-cố)
+- [Các phiên bản khác và triển khai](#các-phiên-bản-khác-và-triển-khai)
+- [Đóng góp và giấy phép](#đóng-góp-và-giấy-phép)
 
-Windows: dùng `.venv\Scripts\activate` thay cho `source .venv/bin/activate`.
+## Chức năng
 
-Mở **http://127.0.0.1:8501**. Chọn nhiều danh mục để so sánh; biểu đồ và chỉ số **tự cập nhật mỗi 5 giây**, không có nút Chạy phân tích. Nút **＋ Tạo danh mục** tìm tài sản trực tiếp trên Alpaca, hiển thị giá mới nhất rồi cho nhập tỷ trọng/vốn. Workspace mới bắt đầu trống; không tự tạo danh mục hoặc danh sách mã mẫu. FastAPI docs: http://127.0.0.1:8000/docs. `Ctrl+C` dừng cả hai tiến trình.
+- Tạo nhiều danh mục, sửa tên/mô tả, cấu hình vốn và xem lịch sử phiên bản; tạo mới bằng popup.
+- Tìm mã hoặc tên công ty qua autocomplete lấy từ Alpaca, không dùng danh sách mã demo cố định.
+- Ghi nhận mua/bán theo thời điểm khớp, số lượng, giá và phí; tính tiền mặt, giá vốn bình quân và lãi/lỗ đã chốt/chưa chốt.
+- So sánh số lượng danh mục tùy chọn, mặc định hai danh mục nếu có đủ; benchmark được chọn riêng.
+- Theo dõi lợi suất, CAGR, Sharpe, biến động, drawdown, beta/alpha, tương quan và tín hiệu MA.
+- Backtest buy-and-hold hoặc MA crossover với phí/slippage; xem trước phương án phân bổ Max Sharpe.
+- Chọn độ chi tiết riêng cho từng biểu đồ và màu riêng cho từng danh mục trong phiên.
+- Xuất các bảng phân tích và sổ giao dịch CSV.
 
-Dashboard local dùng chung một không gian danh mục, không cần đăng nhập hoặc tạo tài khoản. Danh mục được giữ khi tải lại trang. Các tài khoản tạo trước đó không bị xóa.
+### Các trang
 
-Nếu chưa cấu hình `.env`, launcher tạo SQLite local và JWT secret riêng trong `.local-runtime/dashboard/`, chạy migrations, không seed danh sách tài sản. Dữ liệu được giữ qua các lần khởi động. Nếu đã cấu hình `DATABASE_URL`, launcher dùng DB đó và chạy migrations trên DB đã cấu hình.
+| Trang sidebar | Nội dung | Phạm vi danh mục |
+| --- | --- | --- |
+| **Quản lý danh mục** | Tạo/sửa, phân bổ đầu kỳ, mua/bán, vị thế và phiên bản | Một danh mục đang chọn |
+| **Hiệu suất** | So sánh tăng trưởng, chỉ số tổng hợp, phân bổ và giá tài sản | Nhiều danh mục + chi tiết một danh mục |
+| **Rủi ro** | So sánh drawdown, biến động, tương quan và các biểu đồ rủi ro | Nhiều danh mục + chi tiết một danh mục |
+| **Tín hiệu** | Trạng thái tín hiệu các danh mục và đường MA | Nhiều danh mục + chi tiết một danh mục |
+| **Kiểm thử** | Backtest theo giả định và xem trước Max Sharpe | Một danh mục đang chọn |
+| **Yếu tố** | So sánh beta/alpha và phân tích proxy yếu tố | Nhiều danh mục + chi tiết một danh mục |
 
-Dashboard chỉ sử dụng **giá thật từ Alpaca IEX**. Cấu hình `ALPACA_API_KEY` và `ALPACA_API_SECRET` trong `.env` ở backend. Lỗi xác thực/nguồn được hiển thị; không tự đổi sang giá mô phỏng. Danh mục hiện hỗ trợ **cổ phiếu Mỹ / USD** theo backend gốc.
+Sidebar thu gọn còn icon; bộ lọc, màu và lựa chọn biểu đồ được giữ khi chuyển trang trong phiên. Giao diện cố định phục vụ phân tích, không có Studio kéo thả trong luồng Streamlit.
 
-Xem [hướng dẫn dashboard, cấu hình và phương pháp](docs/STREAMLIT.md).
+## Công nghệ và yêu cầu
 
----
+| Thành phần | Công nghệ |
+| --- | --- |
+| Runtime | Python 3.12+ |
+| Dashboard | Streamlit, Plotly, pandas, streamlit-searchbox |
+| Backend | FastAPI, Uvicorn, Pydantic |
+| Dữ liệu ứng dụng | SQLAlchemy, Alembic; SQLite local hoặc PostgreSQL đã cấu hình |
+| Phân tích | NumPy, pandas, SciPy |
+| Dữ liệu thị trường | Alpaca REST và WebSocket IEX |
+| Kiểm thử | pytest, FastAPI TestClient, Streamlit AppTest, Ruff |
 
-## Tài liệu phiên bản React gốc
-
-Phần bên dưới giữ lại để tham khảo backend và lịch sử dự án. Các lệnh Node/React không cần dùng khi chạy dashboard Streamlit.
-
-# doFiin — Portfolio Analytics · Demo 1
-
-Web React/TypeScript + backend FastAPI/PostgreSQL cho bài tập quản lý và phân tích danh mục đầu tư. Giao diện tiếng Việt, responsive desktop/tablet/mobile, theo phong cách Figma doFiin.
+Để dùng dashboard cần Python 3.12+, `pip`, `venv`, kết nối Internet và API key/secret Alpaca có quyền dữ liệu tương ứng. Node.js, Docker và PostgreSQL không bắt buộc nếu dùng launcher với SQLite local.
 
 ## Chạy local
 
-Cần Python 3.12+, Node.js 22+ và PostgreSQL. Chạy các lệnh sau tại thư mục gốc của dự án (macOS/Linux; trên Windows xem [hướng dẫn riêng](docs/LOCAL_WINDOWS.md)):
+### 1. Clone và cài thư viện
 
-1. Tạo `.env` từ `.env.example` nếu chưa có. Đổi `JWT_SECRET` thành chuỗi ngẫu nhiên dài ít nhất 32 ký tự. Đặt `DATABASE_URL` trỏ tới PostgreSQL local. Muốn dùng Alpaca và Google, điền các biến tương ứng trong `.env`; giữ file này ngoài Git.
-2. Khởi động PostgreSQL của bạn, hoặc chạy `docker compose up -d db` để dùng database mẫu ở `127.0.0.1:5432` khớp với `.env.example`.
-3. Cài và chạy backend:
+```bash
+git clone https://github.com/thanh251/doFiin-streamlit.git
+cd doFiin-streamlit
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dashboard.lock
+```
 
-   ```bash
-   python3 -m venv .venv
-   .venv/bin/pip install -e '.[dev]'
-   .venv/bin/alembic upgrade head
-   .venv/bin/python -m app.seed
-   .venv/bin/uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
-   ```
+Trên Windows PowerShell, dùng `py -3.12 -m venv .venv` và `.venv\Scripts\Activate.ps1` thay cho hai lệnh tạo/kích hoạt môi trường. Có thể gọi trực tiếp `.venv\Scripts\python.exe` nếu không kích hoạt môi trường.
 
-4. Mở terminal thứ hai để chạy frontend:
+### 2. Cấu hình Alpaca
 
-   ```bash
-   cd web
-   npm ci
-   npm run dev
-   ```
+Tạo hoặc chỉnh `.env` tại thư mục gốc, điền hai giá trị của bạn:
 
-Mở **http://127.0.0.1:5173/** để dùng app; API docs ở **http://127.0.0.1:8000/docs**. Khi cập nhật code có migration mới, chạy lại `.venv/bin/alembic upgrade head` trước khi khởi động backend. Dùng Ctrl+C để dừng hai server; nếu dùng Docker cho database, chạy `docker compose stop db`.
+```dotenv
+ALPACA_API_KEY=<your-alpaca-api-key>
+ALPACA_API_SECRET=<your-alpaca-api-secret>
+```
 
-## Những gì có trong demo
+Giữ `.env` ngoài Git. Chỉ backend đọc key; không đưa key vào Streamlit, trình duyệt hoặc frontend React.
 
-- Tài khoản riêng, refresh cookie HttpOnly, phân quyền theo chủ sở hữu.
-- Danh mục mô phỏng theo tỷ trọng, phiên bản bất biến và xem lịch sử.
-- Năm trang: **Danh mục / Rủi ro / Tín hiệu / Kiểm thử / Yếu tố**.
-- Giá lịch sử Alpaca IEX và điểm giao dịch live cho Cumulative growth khi đã cấu hình API key.
-- Return, CAGR, volatility, Sharpe, drawdown, beta, CAPM alpha, tương quan, momentum.
-- Backtest buy-and-hold/MA crossover, phí, slippage, vốn và tái cân bằng.
-- Tối ưu Max Sharpe, xem trước rồi lưu thành phiên bản mới.
-- Studio đổi thứ tự/ẩn widget, chỉnh tiêu đề, loại biểu đồ, mật độ, lưu CSDL.
-- Gói dịch vụ minh họa, không thanh toán và không áp hạn mức trong demo.
-- Xuất CSV; font đóng gói local để thuyết trình không phụ thuộc Google Fonts.
+Với workspace SQLite mới, hai biến trên là đủ cho luồng launcher. Không cần chép toàn bộ `.env.example`: tệp ví dụ đặt sẵn PostgreSQL và JWT placeholder dành cho cấu hình backend đầy đủ. Nếu `.env` đã có `DATABASE_URL` hoặc `JWT_SECRET`, launcher tôn trọng chúng; database phải truy cập được và JWT secret phải hợp lệ, dài ít nhất 32 ký tự, không bắt đầu bằng `CHANGE_ME`.
 
-Đây là danh mục mô phỏng, chưa giao dịch tiền thật. Dữ liệu Alpaca phụ thuộc provider/mạng; lỗi được báo rõ, không âm thầm thay bằng giá mô phỏng.
+### 3. Khởi động
 
-## Tài liệu cho nhóm
+```bash
+python run_dashboard.py
+```
 
-- [Phạm vi, công thức và kịch bản demo](docs/DEMO_1.md)
-- [Hướng dẫn chạy Windows](docs/LOCAL_WINDOWS.md)
-- [Kết quả kiểm tra demo 1](docs/DEMO_1_VERIFICATION.md)
-- [Hướng dẫn auth/danh mục cho frontend](docs/FRONTEND_HANDOFF.md)
-- [OpenAPI đầy đủ](docs/openapi.json)
-- [SQL schema từ migration](docs/schema.sql)
-- [Chuẩn bị GitHub](docs/GITHUB_HANDOFF.md)
+- Dashboard: [http://127.0.0.1:8501](http://127.0.0.1:8501).
+- API docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
+- Health/readiness: `/health` và `/ready` trên API.
+- `Ctrl+C` dừng cả Streamlit và FastAPI do launcher tạo.
 
-## Máy Windows mới
+Launcher kiểm tra cổng, đọc `.env`, chạy `alembic upgrade head`, khởi động FastAPI rồi đợi `/ready` trước khi mở Streamlit. Khi chưa có cấu hình database/JWT, nó tạo SQLite và secret riêng trong `.local-runtime/dashboard/`; dữ liệu được giữ qua các lần khởi động. Nếu đã chỉ định database, migrations được áp dụng lên database đó: kiểm tra đúng đích và sao lưu dữ liệu quan trọng trước khi chạy.
 
-Cài Python 3.12+ và Node.js 22+, sau đó bấm **SETUP_WINDOWS.cmd** một lần. Script tạo venv, cài lockfiles, build web và tải PostgreSQL từ EnterpriseDB (khoảng 382 MB, có kiểm tra SHA-256), tạo cấu hình local ngẫu nhiên. Không ghi đè .env đang trỏ một DB khác.
+Workspace mới trống, không tự seed danh mục hay tài sản. Khi chưa có key Alpaca hợp lệ, giao diện có thể mở nhưng các thao tác cần dữ liệu thị trường sẽ báo lỗi.
 
-Không copy .env, .venv hoặc thư mục dữ liệu DB sang máy khác. Mỗi máy tạo cấu hình riêng.
+## Quy trình sử dụng
 
-## Docker (tùy chọn)
+1. Vào **Quản lý danh mục → ＋ Tạo danh mục**. Chọn mô hình tỷ trọng hoặc sổ giao dịch với tiền mặt; nhập tên, vốn và ngày khởi tạo.
+2. Với mô hình tỷ trọng, tìm tài sản bằng dropdown Alpaca, chọn mã và nhập phân bổ. Giá mới nhất được hiển thị trước khi lưu.
+3. Với sổ giao dịch, ghi **Mua/Bán**, thời điểm khớp theo giờ Việt Nam, số lượng, giá khớp và phí. Giá Alpaca cạnh biểu mẫu là giá tham khảo, không tự thay giá khớp lịch sử.
+4. Backend kiểm tra trình tự giao dịch, tiền mặt và số lượng. Nút **Bán** bị khóa khi chưa nắm giữ mã; không cho bán vượt vị thế hoặc để âm tiền. Mỗi lần lưu tạo phiên bản mới.
+5. Tạo thêm danh mục và chọn benchmark. Mở các trang phân tích, chọn nhóm so sánh, danh mục chi tiết, kỳ phân tích và tham số trong sidebar.
+6. Đổi màu hoặc độ chi tiết ngay ở biểu đồ cần xem; tải CSV từ bảng tương ứng.
 
-Cần Docker Desktop engine đang chạy. Tạo cấu hình bằng `python scripts/init_env.py`, rồi `docker compose up --build -d`. Nếu .env đã được launcher native tạo thì Compose sẽ dùng cùng JWT secret, nhưng dữ liệu ở volume Docker tách biệt với DB native. Không khởi động hai API cùng cổng 8000.
+Hiệu suất/rủi ro/tín hiệu/yếu tố cập nhật theo dữ liệu đủ điều kiện. Backtest và tối ưu vẫn cần thao tác chạy theo giả định; chúng không được trình bày như kết quả giao dịch live. Để áp dụng phương án Max Sharpe, nhập lại tỷ trọng tại quản lý và lưu phiên bản mới.
 
-Dockerfile build web bằng Node rồi đóng gói cùng Python API. PostgreSQL Compose nghe localhost:5432; bản native nghe localhost:55432. Docker engine trên máy hiện chưa hoạt động; bản local native đã được dùng để kiểm tra.
+## Dữ liệu và thời gian biểu đồ
 
-## Phát triển giao diện
+Dashboard chỉ chấp nhận nguồn **Alpaca IEX**, không chuyển sang Yahoo hoặc giá mô phỏng khi lỗi. IEX phản ánh giao dịch trên IEX, không phải dữ liệu hợp nhất toàn bộ thị trường Mỹ. Trạng thái thiếu/cũ và thời điểm giao dịch được hiển thị; ngoài phiên không cam kết luôn có tick mới.
 
-### Đăng nhập Google
+| Cấp xem | Độ chi tiết mỗi điểm | Khoảng xem |
+| --- | --- | --- |
+| **Phút** | 1s, 3s, 10s, 30s, 60s | 1, 5 hoặc 15 phút gần nhất |
+| **Giờ** | 1p, 5p, 15p, 30p, 60p | 1 giờ, 4 giờ hoặc phiên gần nhất |
+| **Ngày** | 1 ngày | Kỳ phân tích đã chọn |
+| **Tháng** | Quan sát thực cuối tháng | Kỳ phân tích đã chọn |
+| **Quý** | Quan sát thực cuối quý | Kỳ phân tích đã chọn |
 
-Tạo OAuth client loại **Web application** trong Google Auth Platform. Với luồng Google Identity Services, thêm origin của giao diện (ví dụ `http://127.0.0.1:5173`, `http://localhost:5173`, `http://127.0.0.1:8000`) vào **Authorized JavaScript origins**; không cần redirect URI hay client secret. Điền cùng Client ID vào `GOOGLE_CLIENT_ID` và `VITE_GOOGLE_CLIENT_ID` trong `.env` ở gốc repo, rồi khởi động lại backend và Vite hoặc build lại frontend. Client ID được đưa vào frontend để hiển thị nút Google; backend xác thực ID token trước khi tạo session doFiin. Giữ app ở chế độ **Testing** và thêm email của người thử trong **Audience → Test users**.
+Giá tài sản, hiệu suất và drawdown hỗ trợ các cấp xem phù hợp. MA, beta cuốn chiếu, biến động, yếu tố và backtest chỉ đổi hiển thị ngày/tháng/quý; cửa sổ tính toán vẫn theo phiên gốc. Mỗi biểu đồ có trạng thái riêng; chọn điểm 1 giây không làm tốc độ cập nhật giao diện nhanh hơn nhịp 5 giây.
 
-Nếu email Google đã có tài khoản doFiin bằng mật khẩu, đăng nhập bằng mật khẩu trước, vào **Account** và kết nối Google. App không tự gộp hai tài khoản chỉ vì email trùng nhau. Client secret không dùng trong luồng này và không được đặt vào frontend.
+Giá giây lấy từ trades lịch sử và buffer WebSocket thật, không nội suy từ giá ngày. Dữ liệu thiếu giữ trạng thái thiếu; quy tắc giữ giá tạm thời và cách lấy mẫu được mô tả trong [hướng dẫn Streamlit](docs/STREAMLIT.md). Định giá và drawdown tính trên chuỗi gốc trước khi lấy mẫu để giữ tác động giao dịch và đỉnh nằm giữa hai mốc.
 
-### Dữ liệu thị trường Alpaca
+Màu danh mục gắn với ID, giữ nhất quán giữa các biểu đồ trong phiên; chưa được lưu vào hồ sơ trong database. Dữ liệu lịch sử có cache riêng, nên nhịp làm mới giao diện không đồng nghĩa tạo analysis run mới sau mỗi tick.
 
-Điền `ALPACA_API_KEY` và `ALPACA_API_SECRET` vào `.env` của backend rồi khởi động lại API. Không đặt key trong `web/.env` hoặc commit lên Git. Phân tích mặc định lấy daily bars từ Alpaca IEX; biểu đồ **Cumulative growth** nhận live trade từ một kết nối Alpaca WebSocket chung của backend và cập nhật preview khoảng mỗi giây khi có giao dịch. Ngoài giờ giao dịch, biểu đồ giữ điểm lịch sử cuối cùng. Gói Basic giới hạn 30 mã live và dữ liệu IEX chỉ phản ánh giao dịch trên IEX, không đại diện toàn thị trường Mỹ. Khi Alpaca chưa được cấu hình hoặc không trả giá, app báo lỗi rõ thay vì chuyển sang dữ liệu mô phỏng.
+## Kiến trúc
 
-Backend: START_BACKEND.cmd. Terminal khác, trong thư mục web: `npm ci` rồi `npm run dev`. Mở http://localhost:5173. Vite proxy /api tới backend. Sau khi sửa source, chạy **REBUILD_WEB.cmd** để cập nhật bản web được API phục vụ.
+```text
+Streamlit → FastAPI dashboard API → Database: danh mục, phiên bản, giao dịch, analysis run
+                         ↓
+                Alpaca REST / WebSocket IEX
+                         ↓
+             Phân tích lịch sử + định giá tạm tính
+                         ↓
+                 Biểu đồ / bảng / CSV
+```
 
-Frontend dùng React Router với URL trực tiếp như `/portfolio`, `/risk` và `/sign-in`. Backend phục vụ `index.html` cho các đường dẫn frontend này nên có thể tải lại hoặc chia sẻ link. Link cũ dạng `/#portfolio` tự chuyển sang URL mới. Chạy `npm --prefix web run verify:routing` để kiểm tra điều hướng trên Vite.
+| Đường dẫn | Vai trò |
+| --- | --- |
+| `run_dashboard.py` | Launcher, SQLite/JWT local, migrations và quản lý hai tiến trình |
+| `streamlit_app.py` | Trang quản lý và điều phối năm trang phân tích |
+| `dashboard/` | API client, view, autocomplete, giao dịch, thời gian/màu biểu đồ, theme |
+| `app/dashboard_api.py` | Entry point API cho workspace local dùng chung |
+| `app/analytics/` | Dữ liệu giá, công thức, backtest, proxy yếu tố và live feed |
+| `app/ledger*.py` | Sổ giao dịch, định giá và phân tích theo lịch sử vị thế |
+| `app/chart_sampling.py` | Lấy mẫu các mốc thời gian từ quan sát thực |
+| `app/models.py`, `migrations/` | Model database và Alembic |
+| `tests/` | Kiểm thử phân tích, API, ledger và dashboard |
+| `docs/` | Phương pháp, hướng dẫn và tài liệu bàn giao |
+| `web/`, `edge/` | Frontend React và bản Cloudflare cũ; không cần cho dashboard Streamlit |
 
-## Cloudflare Workers Free demo
+API dùng prefix `/api/v1`; các route dashboard bổ sung gồm `POST /api/v1/dashboard/live`, `/dashboard/asset-quotes` và `/dashboard/chart-series` dưới cùng prefix. Các route danh mục/sổ giao dịch nằm trong `/api/v1/portfolios`. Xem contract khi chạy tại `/docs` hoặc [OpenAPI trong repo](docs/openapi.json); các route dashboard mới nên đối chiếu với API đang chạy.
 
-Bản Free tại `https://app.dofiin.workers.dev` dùng Worker trong `edge/`, Cloudflare D1 và đăng nhập Google. Nó giữ tạo/đổi tên/chỉnh holdings, tỷ trọng, vốn khởi điểm, ngày mua và lịch sử phiên bản portfolio. Người dùng mới có hai profile Default và Benchmark. Phần phân tích Alpaca, biểu đồ live, Risk, Signals, Backtest, Factors và Studio cần backend FastAPI đầy đủ nên không có trong bản Free này. Dữ liệu D1 online tách biệt với PostgreSQL local; không tự đồng bộ hoặc chuyển dữ liệu giữa hai bản.
+## Cấu hình
 
-Để triển khai lại: `npm ci --prefix web`, `npm ci --prefix edge`, `npm run build:web --prefix edge`, `cd edge`, `npx wrangler d1 migrations apply dofiin-prod --remote`, rồi `npx wrangler deploy`. Wrangler cần đăng nhập đúng Cloudflare account; database ID và Google OAuth client ID công khai nằm trong `edge/wrangler.jsonc`. Google Auth Platform phải cho phép `https://app.dofiin.workers.dev` ở Authorized JavaScript origins. Không đưa mật khẩu PostgreSQL hoặc Alpaca key vào Worker Free. Tạo D1 mới khi deploy sang account khác rồi thay database ID trong cấu hình.
+| Biến | Vai trò / mặc định trong launcher |
+| --- | --- |
+| `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Bắt buộc cho dữ liệu thị trường; không có giá thay thế khi xác thực thất bại |
+| `DOFIIN_API_PORT` | Cổng FastAPI, mặc định `8000` |
+| `DOFIIN_UI_PORT` | Cổng Streamlit, mặc định `8501`; phải khác cổng API |
+| `DATABASE_URL` | Nếu thiếu, launcher dùng `.local-runtime/dashboard/dashboard.db`; có thể chỉ định PostgreSQL |
+| `JWT_SECRET` | Nếu thiếu, launcher tạo và giữ secret local; cấu hình thủ công phải đạt yêu cầu validator |
+| `COOKIE_SECURE` | Launcher mặc định `false` khi biến chưa được đặt; phù hợp HTTP local |
+| `APP_ENV` | Mặc định `development`; entry point dashboard từ chối `production` |
+| `DOFIIN_API_URL` | Khi chạy Streamlit riêng, trỏ tới URL gốc API; launcher tự đặt theo cổng API |
 
-Muốn giữ **toàn bộ chức năng** như local, triển khai Docker/FastAPI trên một dịch vụ chạy Python liên tục và dùng PostgreSQL được quản lý (ví dụ Supabase). Chạy Alembic migrations, cấu hình `DATABASE_URL`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `ALPACA_API_KEY`, `ALPACA_API_SECRET` và `ALLOWED_ORIGINS` ở backend; build frontend với `VITE_GOOGLE_CLIENT_ID` và trỏ `/api/v1` đến backend. Supabase chỉ cung cấp PostgreSQL, không thay thế nơi chạy FastAPI. Với Supabase Free, dùng chuỗi kết nối từ mục Connect của project, thường là session pooler nếu host backend chỉ có IPv4. Khi chuyển từ D1 Free lên PostgreSQL full, cần migration dữ liệu riêng nếu muốn giữ portfolio online.
+Ví dụ chạy hai dự án cùng lúc: đặt `DOFIIN_UI_PORT=8504` trong `.env` nếu 8501 đã có ứng dụng khác sử dụng. Đổi key/cấu hình backend cần khởi động lại để áp dụng.
 
 ## Kiểm thử
 
-- **TEST_BACKEND.cmd**: kiểm thử đầy đủ bằng PostgreSQL test riêng.
-- `.venv\Scripts\python.exe -m pytest`: test nhanh SQLite, skip các test riêng PostgreSQL.
-- `npm --prefix web run build`: kiểm tra TypeScript và build production.
-- `.venv\Scripts\python.exe scripts/smoke.py`: kiểm tra luồng phase 1 qua HTTP khi API đang chạy; tạo một tài khoản test và danh mục archived.
-- GitHub Actions có PostgreSQL tests và web build; chưa chạy CI từ xa.
+Cài phần phát triển trong môi trường ảo, rồi chạy tại root:
 
-## Cấu trúc
-
-```text
-app/analytics/     Nguồn giá, công thức, phân tích/backtest/Studio API
-app/              Auth, danh mục, model và cấu hình backend
-web/src/          React + TypeScript + Recharts + CSS
-migrations/       Alembic; migration 0002 bổ sung 5 bảng
-scripts/          Setup, launcher, xuất contract, kiểm tra
-tests/           Kiểm thử tính toán, API, phân quyền và concurrency
-docs/            Thiết kế, demo, bàn giao và xác minh
+```bash
+python -m pip install -e '.[dashboard,dev]'
+python -m pytest
+python -m ruff check dashboard app/dashboard_api.py app/main.py streamlit_app.py run_dashboard.py tests/test_streamlit_dashboard.py
 ```
 
-## GitHub dự kiến
+Tests bao gồm công thức, API, phiên bản/concurrency, sổ mua/bán, giá live cũ/thiếu, lấy mẫu biểu đồ, màu, điều hướng và trạng thái Streamlit. Các test dùng provider giả lập để xác minh hành vi; không thay thế kiểm tra quyền truy cập dữ liệu Alpaca thật.
 
-`git@github.com:HoangHuy1305HP/doFiin.git`
+Test PostgreSQL cần `TEST_DATABASE_URL` trỏ đến **database test riêng**, không dùng database đang chứa danh mục: fixture tạo rồi xóa schema test. Các test còn lại có thể chạy với SQLite. Cấu hình [GitHub Actions](.github/workflows/tests.yml) có job PostgreSQL và build frontend React; đây là cấu hình CI trong repo, không phải xác nhận lần chạy mới nhất đã thành công.
 
-Source demo 1 được chuẩn bị trên lịch sử main của repo này. Máy hiện dùng remote HTTPS vì SSH chưa được cấu hình. Không đưa .env, DB, binary PostgreSQL, venv, node_modules hay bản build vào Git; .gitignore đã loại các nhóm này.
+## Phương pháp và giới hạn
 
-## Giới hạn
+- Cổ phiếu Mỹ, đơn vị USD; không có nguồn giá/quy tắc thị trường Việt Nam và không gửi lệnh giao dịch thật.
+- Mỗi lần phân tích tối đa 12 tài sản, khoảng dữ liệu tối đa 5 năm. Không giới hạn số danh mục so sánh ở giao diện, nhưng giới hạn tài nguyên và nguồn vẫn áp dụng; live feed được thiết kế theo giới hạn Basic tối đa 30 mã.
+- Các chỉ số năm hóa dùng 252 phiên/năm. So sánh căn kỳ chung không trước ngày khởi tạo muộn nhất và dùng benchmark tương ứng.
+- Danh mục tỷ trọng dùng giá điều chỉnh; sổ giao dịch định giá bằng giá raw, số lượng và tiền mặt thực theo các giao dịch đã nhập. Tiền mặt không sinh lãi; chưa tự hạch toán cổ tức/chia tách.
+- Chưa hỗ trợ nạp/rút vốn ngoài, báo cáo TWR/MWR, VaR/CVaR hay stress test. Các proxy yếu tố không phải hồi quy đa yếu tố hoặc giải thích nhân quả; VIX không có từ IEX được để thiếu.
+- Backtest/tối ưu của danh mục có sổ là kịch bản theo phân bổ hiện tại, không phát lại hiệu suất của toàn bộ lịch sử giao dịch. Max Sharpe là ước lượng cùng mẫu, có thể vô nghiệm và chưa kiểm định ngoài mẫu.
+- Workspace local dùng chung và không xác thực; không mở entry point này công khai. Các tài khoản/luồng auth cũ thuộc `app.main`, không phải cơ chế bảo vệ bản dashboard.
 
-Demo xử lý đồng bộ, tối đa 12 tài sản/5 năm mỗi lần phân tích. Chưa có worker queue, app native, giao dịch thật hoặc thanh toán thật. Trước khi public production cần bổ sung bảo vệ auth/rate limit, vận hành, nguồn dữ liệu và chính sách sử dụng phù hợp.
+Chi tiết công thức, thời điểm định giá và giới hạn dữ liệu: [docs/STREAMLIT.md](docs/STREAMLIT.md).
 
-Dashboard hỗ trợ danh mục thay đổi theo sổ mua/bán: mua mã mới, bán một phần/toàn bộ, tiền mặt, giá vốn bình quân và lãi/lỗ; giá thị trường từ Alpaca. Xem quy trình và giới hạn tại [hướng dẫn dashboard](docs/STREAMLIT.md#danh-mục-thay-đổi-theo-giao-dịch).
+## Xử lý sự cố
+
+| Hiện tượng | Cách kiểm tra |
+| --- | --- |
+| Cổng đang được sử dụng | Đổi `DOFIIN_API_PORT` / `DOFIIN_UI_PORT`; hai cổng không được trùng nhau |
+| Lỗi database khi khởi động | Kiểm tra `DATABASE_URL` đang được đặt; launcher sẽ dùng DB đó thay vì SQLite mặc định |
+| JWT placeholder không hợp lệ | Thay giá trị placeholder bằng secret riêng đủ dài; không commit secret |
+| Không tìm được tài sản / không có giá | Kiểm tra key/secret, kết nối và quyền dữ liệu Alpaca; xem trạng thái lỗi thay vì chờ dữ liệu demo |
+| Giá không thay đổi | Kiểm tra thời điểm giao dịch, phiên giao dịch và trạng thái cũ/thiếu; IEX không luôn có tick cho mọi mã |
+| Chưa thấy so sánh | Tạo danh mục/benchmark, chọn danh mục cần xem và kỳ có đủ dữ liệu chung |
+| Số liệu giây khác thẻ chỉ số | Biểu đồ dùng cửa sổ đang chọn; thẻ chỉ số vẫn theo kỳ phân tích ngày |
+| Bán bị khóa | Mua/ghi nhận vị thế của đúng mã trước; backend còn kiểm tra thời điểm và số lượng bán |
+
+## Các phiên bản khác và triển khai
+
+Repo còn có `app.main`, `web/`, `edge/`, `Dockerfile`, `compose.yaml` và các launcher Windows của phiên bản web trước. Chúng không phải đường chạy dashboard hiện tại; đặc biệt Docker/Compose khởi động `app.main` và có cấu hình seed, không khởi chạy Streamlit.
+
+- [Tài liệu React/Cloudflare lưu từ README cũ](docs/LEGACY_WEB.md): giữ thông tin setup và cấu hình lịch sử, cần kiểm tra lại trước khi dùng.
+- [Hướng dẫn Windows của phiên bản web](docs/LOCAL_WINDOWS.md).
+- [Phạm vi demo web](docs/DEMO_1.md) và [hướng dẫn frontend](docs/FRONTEND_HANDOFF.md).
+- [Quy tắc thời gian biểu đồ](docs/CHART_WINDOWS.md) và [ghi chép kiểm thử tay](docs/qa/MANUAL-CHROME-2026-12-16.md).
+
+Chưa có cấu hình triển khai production được xác nhận cho entry point dashboard Streamlit dùng chung; không xem cấu hình Docker/Cloudflare cũ là bằng chứng bản này đã triển khai đầy đủ.
+
+## Đóng góp và giấy phép
+
+Khi thay đổi phương pháp tính hoặc dữ liệu, cập nhật test và tài liệu tương ứng. Không commit `.env`, API key, database, `.local-runtime/`, venv, model/cache hoặc dữ liệu người dùng.
+
+Repo chưa có tệp giấy phép chung cho mã nguồn. Giấy phép font Geist và Space Grotesk nằm trong [dashboard/assets/fonts](dashboard/assets/fonts); các dependency có điều khoản riêng.
